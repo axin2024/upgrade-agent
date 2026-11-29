@@ -33,7 +33,7 @@
         <section class="card">
           <h2>仓库与授权</h2>
           <div class="inline"><select id="estate-repo" aria-label="选择仓库"></select><button id="estate-catalog" type="button" class="secondary">查看契约</button></div>
-          <p id="estate-repo-info" class="muted"></p>
+          <dl id="estate-repo-info" class="facts"></dl>
           <details id="estate-registration"><summary>登记仓库</summary>
             <form id="estate-register">
               <div class="fields"><label>包名<input id="estate-package" required placeholder="commerce/catalog"></label>
@@ -90,11 +90,11 @@
             <p id="campaign-state"></p>
             <div id="campaign-legacy-details" hidden></div>
             <button id="campaign-freeze" type="button">冻结版本与波次</button>
-            <div class="table-wrap"><table><thead><tr><th>波次</th><th>发布内容</th><th>仓库</th></tr></thead><tbody id="campaign-waves"></tbody></table></div>
+            <div class="table-wrap"><table><thead><tr><th>波次</th><th>发布内容</th><th>仓库</th><th>先决状态</th></tr></thead><tbody id="campaign-waves"></tbody></table></div>
             <details><summary>策略对比与调用影响</summary><p id="campaign-impact-summary"></p><div id="campaign-impact"></div></details>
             <div id="campaign-actions" class="stack" hidden>
-              <section>
-                <h3>差异审阅</h3>
+              <section aria-labelledby="campaign-review-title">
+                <h3 id="campaign-review-title">差异审阅</h3>
                 <form id="campaign-generate" class="inline">
                   <select id="campaign-change-repo" aria-label="待修改仓库" required></select>
                   <select id="campaign-mode" aria-label="建议来源"><option value="rule">确定性差异</option><option value="model">本地模型</option></select>
@@ -102,7 +102,14 @@
                 </form>
                 <form id="campaign-find-candidate" class="inline"><input id="campaign-candidate-id" aria-label="候选编号" placeholder="候选编号" required><button class="secondary">读回候选</button></form>
                 <p id="campaign-model-status" class="muted"></p>
-                <div id="campaign-hunks" class="stack"></div>
+                <div id="campaign-review" class="campaign-review" hidden>
+                  <aside class="campaign-files" aria-label="波次仓库与文件">
+                    <label for="campaign-review-repo">波次仓库</label>
+                    <select id="campaign-review-repo"></select>
+                    <nav id="campaign-hunks" aria-label="变更文件"></nav>
+                  </aside>
+                  <div id="campaign-diff" class="campaign-diff" aria-live="polite"></div>
+                </div>
               </section>
               <section>
                 <h3>联合演练</h3>
@@ -116,7 +123,7 @@
                 <h3>仓库交付</h3>
                 <button id="campaign-export-bundle" type="button">导出获批补丁</button>
                 <form id="campaign-find-bundle" class="inline"><input id="campaign-bundle-id" aria-label="交付编号" placeholder="交付编号" required><button class="secondary">查交付回执</button></form>
-                <p id="campaign-bundle-state" class="muted"></p>
+                <dl id="campaign-bundle-state" class="facts" aria-live="polite"></dl>
                 <form id="campaign-rebase" class="inline" hidden>
                   <input id="campaign-rebase-target" aria-label="重算目标快照摘要" placeholder="已暂存的重算目标 SHA-256" pattern="[a-f0-9]{64}" required>
                   <button>重新核定基线</button>

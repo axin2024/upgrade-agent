@@ -2,6 +2,8 @@
 
 let estateRepos = [];
 let estateCampaign, estateCandidate, estateRehearsal, estateBundle;
+const reviewPositions = new Map();
+let reviewRequest = 0;
 
 const estateEndpoint = 'estate/repositories';
 const campaignEndpoint = 'migration-campaigns';
@@ -18,12 +20,41 @@ const campaignStates = {pending: '待授权或导入', indexed: '已索引', inv
   legacy: '单仓历史活动', drifted: '基线已变更'};
 const campaignLabel = (key) => campaignStates[key] || key;
 
+function campaignElement(tag, value, className) {
+  const node = document.createElement(tag);
+  if (value !== undefined) node.textContent = value;
+  if (className) node.className = className;
+  return node;
+}
+
+function campaignFacts(list, pairs) {
+  list.replaceChildren();
+  for (const [label, value] of pairs) {
+    const detail = campaignElement('dd');
+    detail.append(value instanceof Node ? value : document.createTextNode(value || '—'));
+    list.append(campaignElement('dt', label), detail);
+  }
+  return list;
+}
+
+function campaignButton(label, action, className = 'secondary') {
+  const button = campaignElement('button', label, className);
+  button.type = 'button';
+  button.addEventListener('click', async () => {
+    notice('');
+    try { await action(); } catch (error) { notice(error.message, true); }
+  });
+  return button;
+}
+
 function refillOptions(select, entries, placeholder, preferred = select.value) {
   select.replaceChildren(new Option(placeholder, ''), ...entries.map(([value, title]) => new Option(title, value)));
   select.value = entries.some(([key]) => key === preferred) ? preferred : '';
 }
 
 function resetCampaignWorkspace() {
+  reviewRequest++;
+  reviewPositions.clear();
   estateRepos = [];
   estateCampaign = estateCandidate = estateRehearsal = estateBundle = undefined;
   field('campaign-workbench').hidden = true;
@@ -32,7 +63,8 @@ function resetCampaignWorkspace() {
   field('estate-catalog-panel').hidden = true;
   field('campaign-consumers').replaceChildren();
   for (const id of ['estate-repo-info', 'estate-catalog-output', 'campaign-state', 'campaign-matrix-state', 'campaign-bundle-state', 'campaign-model-status']) text(id, '');
-  for (const id of ['campaign-impact', 'campaign-hunks', 'campaign-pairs', 'campaign-waves']) field(id).replaceChildren();
+  field('campaign-review').hidden = true;
+  for (const id of ['campaign-impact', 'campaign-hunks', 'campaign-diff', 'campaign-pairs', 'campaign-waves']) field(id).replaceChildren();
   for (const id of ['estate-register', 'estate-policy', 'estate-import', 'campaign-create', 'campaign-legacy-import', 'campaign-find-candidate', 'campaign-find-rehearsal', 'campaign-find-bundle', 'campaign-rebase', 'campaign-adopt']) field(id).reset();
 }
 
@@ -51,7 +83,11 @@ function selectRepository() {
   field('estate-owner-tools').hidden = !repo || !can('maintainer') || repo.owner !== workspace.actor;
   field('estate-catalog').disabled = !repo?.snapshot_id;
   field('estate-catalog-panel').hidden = true;
-  text('estate-repo-info', repo ? `${repo.origin} · ${repo.owner} · ${campaignLabel(repo.state)}${repo.snapshot_id ? ' · ' + repo.snapshot_id : ''}` : '');
+  campaignFacts(field('estate-repo-info'), repo ? [
+    ['来源', repo.origin], ['负责人', repo.owner], ['版本', repo.version], ['快照', repo.snapshot_id], ['状态', campaignLabel(repo.state)],
+    ['许可索引目录', repo.policy.allowed_paths?.join('、')], ['模型可读目录', repo.policy.model_paths?.join('、')],
+    ['许可导出目录', repo.policy.export_paths?.join('、')],
+  ] : []);
   if (!repo) return;
   for (const [id, key] of [['estate-index', 'allowed_paths'], ['estate-model', 'model_paths'], ['estate-export', 'export_paths'], ['estate-runners', 'runner_profiles']]) {
     field(id).value = (repo.policy[key] || []).join(', ');
@@ -90,11 +126,13 @@ function addCampaignConsumer() {
 
 function renderCampaign(campaign) {
   if (campaign.campaign_id !== estateCampaign?.campaign_id || campaign.active_wave !== estateCampaign?.active_wave) {
-    renderEstateCandidate(undefined);
+    reviewRequest++;
+    estateCandidate = undefined;
     renderEstateRehearsal(undefined);
     renderEstateBundle(undefined);
   }
   estateCampaign = campaign;
+  if (!estateCandidate || campaign.impact_restricted) renderEstateCandidate(undefined);
   field('campaign-detail').hidden = false;
   const wave = activeCampaignWave();
   text('campaign-state', `${campaign.name} · ${campaignLabel(campaign.state)} · 修订 ${campaign.campaign_rev}${wave ? ' · 当前 ' + wave.wave_id : ''}`);
@@ -118,8 +156,14 @@ function renderCampaign(campaign) {
   field('campaign-export-bundle').hidden = !wave || !can('maintainer');
   refillOptions(field('campaign-change-repo'), (wave?.repositories || []).filter(item => estateRepo(item.repository_id)?.owner === workspace.actor)
     .map(item => [item.repository_id, repoLabel(item.repository_id)]), '选择当前波次仓库');
-  field('campaign-waves').replaceChildren(...(campaign.waves || []).map(item => makeCampaignCells(item.wave_id, item.description,
-    item.repositories.map(repo => repoLabel(repo.repository_id)).join('、'))));
+  field('campaign-waves').replaceChildren(...(campaign.waves || []).map((item, index) => {
+    const step = makeCampaignCells(item.wave_id, item.description, item.repositories.map(repo => repoLabel(repo.repository_id)).join('、'),
+      index < campaign.active_wave ? '已完成' : index === campaign.active_wave ? '当前波次' : `等待 ${campaign.waves[index - 1].wave_id}`);
+    step.dataset.wave = item.wave_id;
+    step.tabIndex = -1;
+    if (index === campaign.active_wave) step.setAttribute('aria-current', 'step');
+    return step;
+  }));
   const impact = campaign.impact;
   text('campaign-impact-summary', campaign.impact_restricted ? '仓库授权已变更，现有影响详情已隐藏。' :
     impact ? `影响分析覆盖 ${impact.consumer_count} 个消费仓，待确认调用 ${impact.unresolved} 个。` : '');
@@ -133,58 +177,157 @@ function renderCampaign(campaign) {
     const detail = document.createElement('details');
     const heading = document.createElement('summary');
     heading.textContent = `${change.previous.target} · ${change.consumer_edges.length} 处调用`;
-    const info = document.createElement('pre');
-    info.textContent = json({旧签名: change.previous.signature, 新签名: change.current?.signature, 移除字段: change.removed_fields,
-      旧样例: change.previous.response_example, 消费者: change.consumer_edges.map(edge => ({仓库: repoLabel(edge.repository), 调用: edge.callsite}))});
-    detail.append(heading, info);
+    const info = campaignFacts(campaignElement('dl', undefined, 'facts'), [
+      ['契约 ID', change.previous.symbol_id], ['提供方', repoLabel(campaign.producer.repository_id)],
+      ['旧签名', change.previous.signature], ['新签名', change.current ? change.current.signature : '契约已移除'],
+      ['移除字段', change.removed_fields?.join('、')],
+    ]);
+    const calls = campaignElement('ul', undefined, 'history');
+    for (const edge of change.consumer_edges) {
+      const location = edge.callsite.location;
+      const item = campaignElement('li');
+      item.append(campaignElement('strong', repoLabel(edge.repository)),
+        campaignElement('small', `${location.path}${location.line ? ':' + location.line : ''} · ${edge.callsite.confidence === 'unknown' ? '动态调用待确认' : edge.callsite.confidence === 'example' ? '契约示例' : '静态调用'}`));
+      if (edge.callsite.reason) item.append(campaignElement('small', edge.callsite.reason));
+      if (edge.callsite.example) item.append(campaignElement('pre', json(edge.callsite.example)));
+      calls.append(item);
+    }
+    detail.append(heading, info, calls);
+    if (change.previous.response_example) {
+      const example = campaignElement('details');
+      example.append(campaignElement('summary', '旧响应示例'), campaignElement('pre', json(change.previous.response_example)));
+      detail.append(example);
+    }
     field('campaign-impact').append(detail);
   }
 }
 
-function renderEstateCandidate(candidate) {
-  estateCandidate = candidate;
-  field('campaign-candidate-id').value = candidate?.candidate_id || '';
-  text('campaign-model-status', candidate ? `${campaignLabel(candidate.state)} · ${candidate.candidate_hash || candidate.candidate_id}` +
-    (candidate.usage ? ` · ${candidate.usage.model || '本地模型'} · ${candidate.usage.duration_ms} ms · ${candidate.usage.prompt_tokens}+${candidate.usage.completion_tokens} tokens` : '') : '');
-  const list = field('campaign-hunks');
-  list.replaceChildren();
-  for (const item of candidate?.hunks || []) {
-    const detail = document.createElement('details');
-    const summary = document.createElement('summary');
-    summary.textContent = `${item.path}:${item.line} · ${item.decision || (item.suggested ? '待审阅' : '未建议')}`;
-    const patch = document.createElement('pre');
-    patch.className = 'patch';
-    patch.textContent = item.patch;
-    detail.append(summary, patch);
-    if (can('reviewer') && workspace.actor !== candidate.actor && candidate.state === 'ready' && activeCampaignWave()?.wave_id === candidate.wave_id) {
-      const form = document.createElement('form');
-      form.className = 'inline';
-      const decision = document.createElement('select');
-      decision.setAttribute('aria-label', '审阅决定');
-      if (item.suggested) decision.append(new Option('采纳', 'accept'));
-      decision.append(new Option('退回', 'reject'), new Option('撤回决定', 'reset'));
-      const reason = document.createElement('input');
-      reason.required = true;
-      reason.maxLength = 512;
-      reason.placeholder = '审阅理由';
-      reason.setAttribute('aria-label', '审阅理由');
-      const submit = document.createElement('button');
-      submit.textContent = '记录';
-      form.append(decision, reason, submit);
-      form.addEventListener('submit', async evt => {
-        evt.preventDefault();
-        submit.disabled = true;
-        try {
-          const path = `${campaignPath()}/candidates/${candidate.candidate_id}/hunks/${item.hunk_id}`;
-          renderEstateCandidate(await api(path, {candidate_rev: candidate.revision, decision: decision.value, reason: reason.value.trim()}));
-          notice('已保存审阅决定。');
-        } catch (error) { notice(error.message, true); }
-        finally { submit.disabled = false; }
-      });
-      detail.append(form);
+const reviewPositionKey = repo => `${estateCampaign?.campaign_id}/${activeCampaignWave()?.wave_id}/${repo}`;
+const hunkStatus = item => ({accept: '已批准', reject: '已退回'}[item.decision] || (item.suggested ? '待审阅' : '未列入建议'));
+
+function showPatch(patch) {
+  const frame = campaignElement('figure', undefined, 'patch-frame');
+  const columns = campaignElement('figcaption', undefined, 'patch-columns');
+  columns.append(campaignElement('span', '原始快照'), campaignElement('span', '建议补丁'));
+  frame.append(columns);
+  const source = campaignElement('div', undefined, 'patch-source');
+  source.tabIndex = 0;
+  source.setAttribute('aria-label', '带原始和建议行号的代码差异');
+  frame.append(source);
+  let before = 0, after = 0;
+  const addLine = (number, marker, code, style) => {
+    const line = campaignElement('div', undefined, 'patch-line ' + style);
+    line.append(campaignElement('span', number, 'patch-number'), campaignElement('code', marker + code));
+    return line;
+  };
+  const split = (kind, oldLine, newLine) => {
+    const row = campaignElement('div', undefined, 'patch-row ' + kind);
+    row.append(oldLine, newLine);
+    source.append(row);
+  };
+  for (const line of patch.replace(/\n$/, '').split('\n')) {
+    const range = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
+    if (range) {
+      before = Number(range[1]);
+      after = Number(range[2]);
+      source.append(campaignElement('code', line, 'patch-region'));
+    } else if ((!before && !after) || line.startsWith('\\')) {
+      source.append(campaignElement('code', line, 'patch-region'));
+    } else if (line[0] === '-') {
+      split('removed', addLine(before++, '− ', line.slice(1), 'patch-removed'), campaignElement('div', undefined, 'patch-empty'));
+    } else if (line[0] === '+') {
+      split('added', campaignElement('div', undefined, 'patch-empty'), addLine(after++, '+ ', line.slice(1), 'patch-added'));
+    } else {
+      split('context', addLine(before++, '  ', line.slice(1), 'patch-context'), addLine(after++, '  ', line.slice(1), 'patch-context patch-context-copy'));
     }
-    list.append(detail);
   }
+  return frame;
+}
+
+function renderHunk(candidate, item, focus) {
+  const position = reviewPositionKey(candidate.repository_id);
+  reviewPositions.set(position, {id: candidate.candidate_id, path: item.path});
+  for (const entry of field('campaign-hunks').querySelectorAll('button')) {
+    entry.setAttribute('aria-current', String(entry.dataset.path === item.path));
+  }
+  const panel = field('campaign-diff');
+  const heading = campaignElement('h4', `${item.path}:${item.line}`);
+  heading.tabIndex = -1;
+  const copy = campaignButton('复制路径', () => navigator.clipboard.writeText(item.path));
+  panel.replaceChildren(heading, campaignElement('p', `${repoLabel(candidate.repository_id)} · ${candidate.wave_id}`), copy,
+    campaignFacts(campaignElement('dl', undefined, 'facts'), [
+      ['原始快照', candidate.base_snapshot], ['目标快照', candidate.target_snapshot], ['建议来源', candidate.mode === 'model' ? '本地模型' : '确定性差异'],
+      ['补丁审批', hunkStatus(item)], ['评审人', item.reviewer], ['评审理由', item.reason],
+    ]), showPatch(item.patch));
+  const edges = estateCampaign?.impact?.changes?.flatMap(change => change.consumer_edges.map(edge => ({edge, target: change.previous.target}))) || [];
+  const consumers = edges.filter(({edge}) => edge.repository === candidate.repository_id && edge.callsite.location.path === item.path);
+  if (consumers.length) {
+    const evidence = campaignElement('details');
+    evidence.append(campaignElement('summary', '此文件的消费位置'));
+    const references = campaignElement('ul');
+    for (const {edge, target} of consumers) references.append(campaignElement('li', `${target} · ${edge.callsite.location.path}:${edge.callsite.location.line}`));
+    evidence.append(references);
+    panel.append(evidence);
+  }
+  if (focus) heading.focus();
+  if (!can('reviewer') || workspace.actor === candidate.actor || candidate.state !== 'ready' || activeCampaignWave()?.wave_id !== candidate.wave_id) return;
+
+  const form = campaignElement('form', undefined, 'inline');
+  const decision = campaignElement('select');
+  decision.setAttribute('aria-label', '审阅决定');
+  if (item.suggested) decision.append(new Option('批准补丁', 'accept'));
+  decision.append(new Option('退回', 'reject'), new Option('撤回决定', 'reset'));
+  const reason = campaignElement('input');
+  reason.required = true;
+  reason.maxLength = 512;
+  reason.placeholder = '审阅理由';
+  reason.setAttribute('aria-label', '审阅理由');
+  const submit = campaignElement('button', '记录');
+  form.append(decision, reason, submit);
+  form.addEventListener('submit', async evt => {
+    evt.preventDefault();
+    submit.disabled = true;
+    const request = reviewRequest;
+    try {
+      const path = `${campaignPath()}/candidates/${candidate.candidate_id}/hunks/${item.hunk_id}`;
+      const result = await api(path, {candidate_rev: candidate.revision, decision: decision.value, reason: reason.value.trim()});
+      if (request !== reviewRequest || estateCandidate?.candidate_id !== candidate.candidate_id) return;
+      renderEstateCandidate(result, true);
+      notice('已保存审阅决定。');
+    } catch (error) { notice(error.message, true); }
+    finally { submit.disabled = false; }
+  });
+  panel.append(form);
+}
+
+function renderEstateCandidate(candidate, focus = false, preferredRepo = candidate?.repository_id) {
+  estateCandidate = candidate;
+  const selection = field('campaign-review-repo');
+  const repositories = new Set((activeCampaignWave()?.repositories || []).map(repo => repo.repository_id));
+  if (candidate) repositories.add(candidate.repository_id);
+  if (preferredRepo === undefined && repositories.has(selection.value)) preferredRepo = selection.value;
+  const chosen = preferredRepo || repositories.values().next().value || '';
+  refillOptions(selection, [...repositories].map(repo => [repo, repoLabel(repo)]), '选择仓库', chosen);
+  field('campaign-review').hidden = !repositories.size;
+  field('campaign-candidate-id').value = candidate?.candidate_id || '';
+  text('campaign-model-status', candidate ? `${campaignLabel(candidate.state)} · ${candidate.hunks?.length || 0} 个补丁 · ${candidate.candidate_hash || candidate.candidate_id}` +
+    (candidate.failure ? ` · ${candidate.failure}` : '') +
+    (candidate.usage ? ` · ${candidate.usage.model || '本地模型'} · ${candidate.usage.duration_ms} ms · 输入 ${candidate.usage.prompt_tokens} token · 输出 ${candidate.usage.completion_tokens} token` : '') : '');
+  const list = field('campaign-hunks');
+  const panel = field('campaign-diff');
+  list.replaceChildren();
+  panel.replaceChildren();
+  if (!candidate?.hunks?.length) {
+    panel.append(campaignElement('p', candidate ? '该候选暂无可见补丁。' : '请读回此仓库的候选编号。'));
+    return;
+  }
+  for (const item of candidate.hunks) {
+    const button = campaignButton(`${item.path} · ${hunkStatus(item)}`, () => renderHunk(candidate, item, true), 'file');
+    button.dataset.path = item.path;
+    list.append(button);
+  }
+  const position = reviewPositionKey(candidate.repository_id);
+  renderHunk(candidate, candidate.hunks.find(item => item.path === reviewPositions.get(position)?.path) || candidate.hunks[0], focus);
 }
 
 function renderEstateRehearsal(result) {
@@ -193,20 +336,53 @@ function renderEstateRehearsal(result) {
   text('campaign-matrix-state', result ? `${campaignLabel(result.state)} · ${result.pairs?.length || 0} 个组合 · ${result.matrix_id}` : '');
   field('campaign-retry-rehearsal').hidden = result?.state !== 'blocked' || !can('verifier');
   field('campaign-pairs').replaceChildren(...(result?.pairs || []).map(pair => {
-    const details = document.createElement('details');
-    const title = document.createElement('summary');
-    title.textContent = `${pair.evidence?.length || 0} 次执行`;
-    const proof = document.createElement('pre');
-    proof.textContent = json(pair.evidence || []);
-    details.append(title, proof);
-    return makeCampaignCells(pair.combination, repoLabel(pair.consumer.repository_id), campaignLabel(pair.state), details);
+    const details = campaignElement('details');
+    details.append(campaignElement('summary', `查看证据 · ${pair.evidence?.length || 0} 次执行`),
+      campaignFacts(campaignElement('dl', undefined, 'facts'), [
+        ['提供方', repoLabel(pair.provider.repository_id)], ['提供方输入', pair.provider.snapshot_id],
+        ['消费方输入', pair.consumer.snapshot_id], ['测试文件', `${pair.provider_test} · ${pair.consumer_test}`],
+      ]));
+    for (const [index, attempt] of (pair.evidence || []).entries()) {
+      const execution = campaignElement('details');
+      execution.open = index === pair.evidence.length - 1 && attempt.state !== 'passed';
+      execution.append(campaignElement('summary', `第 ${index + 1} 次 · ${campaignLabel(attempt.state)}`),
+        campaignFacts(campaignElement('dl', undefined, 'facts'), [
+          ['命令', attempt.command], ['运行环境', attempt.image], ['退出码', String(attempt.exit_code)],
+          ['耗时', `${attempt.milliseconds} ms`], ['输出字节', `${attempt.output_bytes} B`], ['证据摘要', attempt.evidence_sha256],
+        ]));
+      if (attempt.response_excerpt) {
+        const log = campaignElement('pre', attempt.response_excerpt);
+        log.tabIndex = 0;
+        execution.append(log);
+      }
+      details.append(execution);
+    }
+    const wave = Array.from(field('campaign-waves').rows).find(row => row.dataset.wave === result.wave_id);
+    if (wave) {
+      details.append(campaignButton(`返回波次 ${result.wave_id}`, () => {
+        details.open = false;
+        wave.focus();
+      }, 'secondary'));
+    }
+    const row = makeCampaignCells(pair.combination, repoLabel(pair.consumer.repository_id), campaignLabel(pair.state), details);
+    row.classList.toggle('failed-pair', result.failed_pairs?.includes(pair.pair_id) || pair.state === 'failed');
+    return row;
   }));
 }
 
 function renderEstateBundle(bundle) {
   estateBundle = bundle;
   field('campaign-bundle-id').value = bundle?.bundle_id || '';
-  text('campaign-bundle-state', bundle ? `${campaignLabel(bundle.state)} · ${bundle.bundle_hash || bundle.bundle_id}${bundle.adoption_ref ? ' · ' + bundle.adoption_ref : ''}` : '');
+  const commit = bundle?.adoption_ref ? campaignButton(bundle.adoption_ref,
+    () => navigator.clipboard.writeText(bundle.adoption_ref), 'link') : '待登记采纳';
+  if (commit instanceof Node) commit.setAttribute('aria-label', '复制实际采纳提交 ' + bundle.adoption_ref);
+  campaignFacts(field('campaign-bundle-state'), bundle ? [
+    ['仓库与波次', `${repoLabel(bundle.repository_id)} · ${bundle.wave_id}`],
+    ['导出状态', bundle.bundle_hash ? '已导出' : campaignLabel(bundle.state)], ['导出摘要', bundle.bundle_hash],
+    ['采纳状态', bundle.state === 'adopted' ? '已采纳' : '待采纳'],
+    ['实际采纳提交', commit], ['采纳快照', bundle.observed_snapshot], ['原始快照', bundle.base_snapshot],
+    ['当前基线', bundle.current_snapshot], ['演练编号', bundle.rehearsal_id],
+  ] : []);
   field('campaign-download').hidden = !bundle?.patch;
   field('campaign-adopt').hidden = bundle?.state !== 'ready' || bundle.owner !== workspace.actor;
   field('campaign-rebase').hidden = bundle?.state !== 'drifted' || bundle.owner !== workspace.actor || !bundle.current_snapshot;
@@ -276,7 +452,10 @@ handle('estate-import', 'submit', async () => {
 field('campaign-list').addEventListener('change', async () => {
   const id = value('campaign-list');
   if (!id) { field('campaign-detail').hidden = true; return; }
-  try { renderCampaign(await api(campaignEndpoint + '/' + id)); }
+  try {
+    const campaign = await api(campaignEndpoint + '/' + id);
+    if (value('campaign-list') === id) renderCampaign(campaign);
+  }
   catch (error) { notice(error.message, true); }
 });
 field('campaign-add-consumer').addEventListener('click', addCampaignConsumer);
@@ -305,12 +484,27 @@ handle('campaign-legacy-import', 'submit', async () => {
   await refreshCampaignWorkspace(undefined, campaign.campaign_id);
 });
 handle('campaign-freeze', 'click', async () => renderCampaign(await api(campaignPath() + '/freeze', {campaign_rev: estateCampaign.campaign_rev})));
+handle('campaign-review-repo', 'change', async () => {
+  const repo = value('campaign-review-repo');
+  const position = reviewPositions.get(reviewPositionKey(repo));
+  const request = ++reviewRequest;
+  renderEstateCandidate(undefined, false, repo);
+  if (!position) return;
+  const candidate = await api(`${campaignPath()}/candidates/${position.id}`);
+  if (request === reviewRequest) renderEstateCandidate(candidate);
+});
 handle('campaign-generate', 'submit', async () => {
   const mode = value('campaign-mode');
-  renderEstateCandidate(await api(campaignPath() + '/candidates', {campaign_rev: estateCampaign.campaign_rev, wave_id: activeCampaignWave().wave_id,
-    repository_id: value('campaign-change-repo'), mode, token_budget: mode === 'model' ? 9000 : 0}));
+  const request = ++reviewRequest;
+  const candidate = await api(campaignPath() + '/candidates', {campaign_rev: estateCampaign.campaign_rev, wave_id: activeCampaignWave().wave_id,
+    repository_id: value('campaign-change-repo'), mode, token_budget: mode === 'model' ? 9000 : 0});
+  if (request === reviewRequest) renderEstateCandidate(candidate, true);
 });
-handle('campaign-find-candidate', 'submit', async () => renderEstateCandidate(await api(campaignPath() + '/candidates/' + encodeURIComponent(value('campaign-candidate-id')))));
+handle('campaign-find-candidate', 'submit', async () => {
+  const request = ++reviewRequest;
+  const candidate = await api(campaignPath() + '/candidates/' + encodeURIComponent(value('campaign-candidate-id')));
+  if (request === reviewRequest) renderEstateCandidate(candidate, true);
+});
 handle('campaign-submit-rehearsal', 'click', async () => {
   const wave = activeCampaignWave().wave_id;
   renderEstateRehearsal(await api(campaignPath() + '/rehearsals', {campaign_rev: estateCampaign.campaign_rev, wave_id: wave,

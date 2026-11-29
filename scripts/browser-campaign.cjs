@@ -82,10 +82,13 @@ async function main() {
     const after = fixture('provider-v2', '<?php\nnamespace Tax;\nfunction quoteCurrent(string $sku): int { return 9; }\n');
     const oldConsumer = fixture('checkout-v1', '<?php\nfunction checkout(): int { return \\Tax\\quote("A42"); }\n');
     const newConsumer = fixture('checkout-v2', '<?php\nfunction checkout(): int { return \\Tax\\quoteCurrent("A42"); }\n');
+    const oldInvoice = fixture('invoice-v1', '<?php\nfunction invoice(): int { return \\Tax\\quote("B42"); }\n');
+    const newInvoice = fixture('invoice-v2', '<?php\nfunction invoice(): int { return \\Tax\\quoteCurrent("B42"); }\n');
     const provider = await register('provider', [before, compat, after]);
     await ui('estate-catalog').click();
     await ui('estate-catalog-output').getByText(/quote/i).waitFor();
     const consumer = await register('checkout', [oldConsumer, newConsumer]);
+    const invoice = await register('invoice', [oldInvoice, newInvoice]);
     await ui('campaign-create-panel').locator('summary').click();
     await ui('campaign-name').fill('税费契约升级');
     await ui('campaign-contract-set').fill('tax-api-v2');
@@ -96,6 +99,11 @@ async function main() {
     await ui('campaign-consumers').locator('[name=repository]').selectOption(consumer);
     await ui('campaign-consumers').locator('[name=next]').fill(newConsumer.snapshot.sha256);
     await ui('campaign-consumers').locator('[name=test]').fill('src/test.php');
+    await ui('campaign-add-consumer').click();
+    const second = ui('campaign-consumers').locator('fieldset').last();
+    await second.locator('[name=repository]').selectOption(invoice);
+    await second.locator('[name=next]').fill(newInvoice.snapshot.sha256);
+    await second.locator('[name=test]').fill('src/test.php');
     await ui('campaign-legacy').fill('php:tax\\quote');
     const campaign = await change('campaign-create', 'migration-campaigns');
     const frozen = page.waitForResponse(value => new URL(value.url()).pathname.endsWith(`/${campaign.campaign_id}/freeze`));
@@ -106,12 +114,48 @@ async function main() {
     assert.equal(data.waves.length, 3);
     await ui('campaign-waves').getByRole('row').nth(2).waitFor();
     await page.getByText('策略对比与调用影响', { exact: true }).click();
-    await ui('campaign-impact').getByText(/php:tax\\quote · 1 处调用/i).waitFor();
-    await page.setViewportSize({ width: 390, height: 850 });
-    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+    await ui('campaign-impact').getByText(/php:tax\\quote · 2 处调用/i).press('Enter');
+    await ui('campaign-impact').getByText(/tax\/checkout/i).waitFor();
+    await ui('campaign-impact').getByText(/tax\/invoice/i).waitFor();
+    await ui('campaign-change-repo').selectOption(provider);
+    const base = `migration-campaigns/${campaign.campaign_id}`;
+    const candidate = await change('campaign-generate', `${base}/candidates`);
+    assert.equal(candidate.state, 'ready');
+    await ui('campaign-diff').getByText('建议补丁', {exact: true}).waitFor();
+    const other = await browser.newPage({viewport: {width: 390, height: 850}});
+    other.setDefaultTimeout(15000);
+    other.on('pageerror', error => errors.push(error.message));
+    await other.goto(origin);
+    await other.locator('#token').fill(reviewer);
+    await other.locator('#connect button').press('Enter');
+    await other.locator('#campaign-open').press('Enter');
+    await other.locator('#campaign-list').selectOption(campaign.campaign_id);
+    await other.locator('#campaign-candidate-id').fill(candidate.candidate_id);
+    await other.locator('#campaign-find-candidate button').press('Enter');
+    await other.locator('#campaign-hunks button').first().press('Enter');
+    await other.locator('#campaign-diff .patch-added').filter({hasText: /quoteCurrent/}).waitFor();
+    assert.equal(await other.locator('#campaign-diff h4').evaluate(element => element === document.activeElement), true);
+    const firstHunk = candidate.hunks[0];
+    await other.locator('#campaign-diff').getByLabel('审阅理由', {exact: true}).fill('确认与兼容快照一致');
+    const [decision] = await Promise.all([
+      other.waitForResponse(value => new URL(value.url()).pathname.endsWith(`/hunks/${firstHunk.hunk_id}`)),
+      other.locator('#campaign-diff form button').press('Enter'),
+    ]);
+    assert.equal(decision.status(), 200, await decision.text());
+    const stored = await decision.json();
+    assert.equal(stored.hunks.find(item => item.hunk_id === firstHunk.hunk_id).decision, 'accept');
+    await other.locator('#campaign-diff').getByText('已批准', {exact: true}).waitFor();
+    for (const width of [390, 320]) {
+      await other.setViewportSize({ width, height: 850 });
+      assert.ok(await other.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+      assert.equal(await other.locator('.patch-row').first().evaluate(row => getComputedStyle(row).gridTemplateColumns.trim().split(' ').length), 1);
+    }
+    assert.equal(await page.locator('.patch-row').first().evaluate(row => getComputedStyle(row).gridTemplateColumns.trim().split(' ').length), 2);
     assert.deepEqual(errors, []);
     fs.writeFileSync(output, JSON.stringify({ browser: browser.version(), mobile_width: 390, legacy_campaign: legacy, new_campaign: data.campaign_id,
-      revision: data.campaign_rev, waves: data.waves.map(wave => wave.wave_id), scope_rejected_before_decode: true, page_errors: errors }, null, 2));
+      revision: data.campaign_rev, waves: data.waves.map(wave => wave.wave_id), scope_rejected_before_decode: true,
+      consumer_edges: [consumer, invoice], selected_candidate: candidate.candidate_id, approved_hunk: firstHunk.hunk_id,
+      mobile_widths: [390, 320], page_errors: errors }, null, 2));
   } finally {
     await browser.close();
   }

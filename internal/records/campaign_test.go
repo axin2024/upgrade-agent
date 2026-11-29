@@ -32,9 +32,12 @@ func TestMigrationCampaign(t *testing.T) {
 	must(t, err)
 	t.Cleanup(func() { _ = store.Close() })
 	must(t, store.Ready(ctx))
+	browser := startCampaignBrowser(t, dsn)
+	browserTokens := make(map[string]string)
 	identity := func(tenant, actor, role string) Identity {
 		grant, err := store.Provision(ctx, tenant, "campaign", actor, role, time.Hour)
 		must(t, err)
+		browserTokens[role] = grant.Token
 		value, err := store.Identify(ctx, grant.Token)
 		must(t, err)
 		return value
@@ -216,6 +219,9 @@ func Fetch() (map[string]int, error) {
 			if result.State != "blocked" || len(result.FailedPairs) != 1 {
 				t.Fatalf("A10 expected one unavailable dependency: %+v", result)
 			}
+			if browser != nil {
+				browser.run("matrix", map[string]any{"campaign": campaign.ID, "matrix": result, "token": browserTokens["verifier"]}, nil)
+			}
 			before := map[string]string{}
 			for _, pair := range result.Pairs {
 				if pair.State == "passed" {
@@ -293,8 +299,15 @@ func Fetch() (map[string]int, error) {
 				}
 				export.Rehearsal = result.ID
 			}
-			bundle, err := store.ExportCampaignBundle(ctx, maintainer, key(), campaign.ID, export)
-			must(t, err)
+			useBrowser := browser != nil && index == 0 && j == 0
+			var bundle CampaignBundle
+			if useBrowser {
+				browser.run("export", map[string]any{"campaign": campaign.ID, "candidate": candidate.ID, "rehearsal": result.ID,
+					"token": browserTokens["maintainer"]}, &bundle)
+			} else {
+				bundle, err = store.ExportCampaignBundle(ctx, maintainer, key(), campaign.ID, export)
+				must(t, err)
+			}
 			if bundle.Patch == "" || bundle.Digest == "" || bundle.State != "ready" {
 				t.Fatalf("approved patch export missing data: %+v", bundle)
 			}
@@ -315,9 +328,15 @@ func Fetch() (map[string]int, error) {
 			_, err = store.AdoptCampaignBundle(ctx, maintainer, key(), campaign.ID, bundle.ID,
 				CampaignAdoptionInput{Expected: campaign.Revision, Ref: strings.Repeat("0", 40), Observed: observed.Digest})
 			expect(t, err, ErrConflict)
-			adopted, err := store.AdoptCampaignBundle(ctx, maintainer, key(), campaign.ID, bundle.ID,
-				CampaignAdoptionInput{Expected: campaign.Revision, Ref: observed.Commit, Observed: observed.Digest})
-			must(t, err)
+			var adopted CampaignBundle
+			if useBrowser {
+				browser.run("adopt", map[string]any{"campaign": campaign.ID, "bundle": bundle.ID, "commit": observed.Commit,
+					"snapshot": observed.Digest, "token": browserTokens["maintainer"]}, &adopted)
+			} else {
+				adopted, err = store.AdoptCampaignBundle(ctx, maintainer, key(), campaign.ID, bundle.ID,
+					CampaignAdoptionInput{Expected: campaign.Revision, Ref: observed.Commit, Observed: observed.Digest})
+				must(t, err)
+			}
 			if adopted.State != "adopted" {
 				t.Fatalf("approval receipt not read back: %+v", adopted)
 			}

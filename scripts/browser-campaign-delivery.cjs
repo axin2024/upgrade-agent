@@ -1,0 +1,136 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const { join } = require('node:path');
+const { chromium } = require(process.env.UPGRADE_REHEARSAL_PLAYWRIGHT || 'playwright');
+const fixture = JSON.parse(readFileSync(0, 'utf8'));
+
+async function useKey(page, control, key) {
+  await control.waitFor();
+  for (let index = 0; index < 100; index++) {
+    if (await control.evaluate(element => element === document.activeElement)) {
+      if (key) await page.keyboard.press(key);
+      return;
+    }
+    await page.keyboard.press('Tab');
+  }
+  assert.fail('The action could not be reached by Tab.');
+}
+
+function outcome(page, path, action, method) {
+  const found = page.waitForResponse(response => new URL(response.url()).pathname.endsWith(path)
+    && response.request().method() === method);
+  return Promise.all([found, action()]).then(async ([response]) => {
+    assert.equal(response.status(), 200, await response.text());
+    return response.json();
+  });
+}
+
+async function enterCampaign(browser, width) {
+  const page = await browser.newPage({ viewport: { width, height: 850 }, acceptDownloads: true });
+  page.setDefaultTimeout(10000);
+  await page.goto(fixture.origin);
+  await page.locator('#token').fill(fixture.token);
+  await useKey(page, page.locator('#connect button'), 'Enter');
+  await useKey(page, page.locator('#campaign-open'), 'Enter');
+  const campaigns = page.locator('#campaign-list');
+  await campaigns.locator(`option[value="${fixture.campaign}"]`).waitFor({ state: 'attached' });
+  await campaigns.selectOption(fixture.campaign);
+  await page.locator('#campaign-waves [aria-current=step]').waitFor();
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  return page;
+}
+
+async function readByID(page, kind, id, endpoint) {
+  await page.locator(`#campaign-${kind}-id`).fill(id);
+  return outcome(page, `/${endpoint}/${id}`, () =>
+    useKey(page, page.locator(`#campaign-find-${kind} button`), 'Enter'), 'GET');
+}
+
+async function capture(page, label) {
+  await page.screenshot({ path: join(fixture.evidence, `${label}-${page.viewportSize().width}.png`), fullPage: true });
+}
+
+async function inspectMatrix(browser) {
+  const { matrix } = fixture;
+  const failed = matrix.pairs.find(pair => matrix.failed_pairs.includes(pair.pair_id));
+  const latest = failed.evidence.at(-1);
+  const widths = [];
+  for (const width of [1376, 390]) {
+    const page = await enterCampaign(browser, width);
+    const sameWave = page.locator(`#campaign-waves [data-wave="${matrix.wave_id}"]`);
+    assert.equal(await sameWave.getAttribute('aria-current'), 'step');
+    assert.equal((await readByID(page, 'rehearsal', matrix.rehearsal_id, 'rehearsals')).matrix_id, matrix.matrix_id);
+    const failedRow = page.locator('#campaign-pairs .failed-pair');
+    await failedRow.getByText(failed.combination, { exact: true }).waitFor();
+    assert.equal(await failedRow.count(), 1);
+    await useKey(page, failedRow.locator('td > details > summary'), 'Enter');
+    await failedRow.getByText(latest.evidence_sha256, { exact: true }).waitFor();
+    await failedRow.getByText(latest.response_excerpt, { exact: true }).waitFor();
+    await capture(page, 'failed-matrix-evidence');
+    await useKey(page, failedRow.getByRole('button', { name: `返回波次 ${matrix.wave_id}` }), 'Enter');
+    assert.equal(await sameWave.evaluate(row => row === document.activeElement), true);
+    await capture(page, 'returned-to-same-wave');
+    widths.push(width);
+  }
+  return { matrix_id: matrix.matrix_id, wave_id: matrix.wave_id, pair_id: failed.pair_id, evidence: latest.evidence_sha256, widths };
+}
+
+async function expectAdoption(page, label) {
+  await page.locator('#campaign-bundle-state').getByText('已导出', { exact: true }).waitFor();
+  await page.locator('#campaign-bundle-state').getByText(label, { exact: true }).waitFor();
+}
+
+async function exportBundle(browser) {
+  const page = await enterCampaign(browser, 1376);
+  await readByID(page, 'candidate', fixture.candidate, 'candidates');
+  await readByID(page, 'rehearsal', fixture.rehearsal, 'rehearsals');
+  const receipt = await outcome(page, `/${fixture.campaign}/bundles`, () =>
+    useKey(page, page.locator('#campaign-export-bundle'), 'Enter'), 'POST');
+  assert.equal(receipt.state, 'ready');
+  assert.ok(receipt.patch && receipt.bundle_hash);
+  await expectAdoption(page, '待采纳');
+  await capture(page, 'export-pending');
+  return receipt;
+}
+
+async function adoptBundle(browser) {
+  const phone = await enterCampaign(browser, 390);
+  const desktop = await enterCampaign(browser, 1376);
+  for (const page of [desktop, phone]) {
+    const pending = await readByID(page, 'bundle', fixture.bundle, 'bundles');
+    assert.equal(pending.state, 'ready');
+    assert.equal(Boolean(pending.adoption_ref), false);
+    await expectAdoption(page, '待采纳');
+    await capture(page, 'before-adoption');
+  }
+  await phone.locator('#campaign-adoption-ref').fill(fixture.commit);
+  await phone.locator('#campaign-observed').fill(fixture.snapshot);
+  const receipt = await outcome(phone, `/${fixture.bundle}/adopt`, () =>
+    useKey(phone, phone.locator('#campaign-adopt button'), 'Enter'), 'POST');
+  assert.equal(receipt.state, 'adopted');
+  assert.equal(receipt.adoption_ref, fixture.commit);
+  const readback = await readByID(desktop, 'bundle', fixture.bundle, 'bundles');
+  assert.equal(readback.bundle_id, receipt.bundle_id);
+  assert.equal(readback.adoption_ref, receipt.adoption_ref);
+  for (const page of [desktop, phone]) {
+    await expectAdoption(page, '已采纳');
+    await page.getByRole('button', { name: `复制实际采纳提交 ${fixture.commit}` }).waitFor();
+    await capture(page, 'adopted');
+  }
+  return readback;
+}
+
+async function main() {
+  assert.match(fixture.origin, /^http:\/\/127\.0\.0\.1:\d+$/);
+  const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE || undefined });
+  try {
+    const stages = { matrix: inspectMatrix, export: exportBundle, adopt: adoptBundle };
+    process.stdout.write(JSON.stringify(await stages[fixture.stage](browser)) + '\n');
+  } finally {
+    await browser.close();
+  }
+}
+
+main().catch(error => { console.error(error); process.exitCode = 1; });

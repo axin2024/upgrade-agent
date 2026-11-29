@@ -27,10 +27,7 @@ function outcome(page, path, action, method) {
   });
 }
 
-async function enterCampaign(browser, width) {
-  const page = await browser.newPage({ viewport: { width, height: 850 }, acceptDownloads: true });
-  page.setDefaultTimeout(10000);
-  await page.goto(fixture.origin);
+async function selectCampaign(page) {
   await page.locator('#token').fill(fixture.token);
   await useKey(page, page.locator('#connect button'), 'Enter');
   await useKey(page, page.locator('#campaign-open'), 'Enter');
@@ -38,6 +35,13 @@ async function enterCampaign(browser, width) {
   await campaigns.locator(`option[value="${fixture.campaign}"]`).waitFor({ state: 'attached' });
   await campaigns.selectOption(fixture.campaign);
   await page.locator('#campaign-waves [aria-current=step]').waitFor();
+}
+
+async function enterCampaign(browser, width) {
+  const page = await browser.newPage({ viewport: { width, height: 850 }, acceptDownloads: true });
+  page.setDefaultTimeout(10000);
+  await page.goto(fixture.origin);
+  await selectCampaign(page);
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   return page;
 }
@@ -127,7 +131,17 @@ async function main() {
   const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE || undefined });
   try {
     const stages = { matrix: inspectMatrix, export: exportBundle, adopt: adoptBundle };
-    process.stdout.write(JSON.stringify(await stages[fixture.stage](browser)) + '\n');
+    const result = await stages[fixture.stage](browser);
+    if (fixture.stage === 'matrix' && process.env.V3_QA_DIR) {
+      const {checkWorkbench} = require(join(process.env.V3_QA_DIR, 'workbench-qa.cjs'));
+      await checkWorkbench(chromium, browser, {
+        project: 'upgrade-agent', output: join(fixture.evidence, 'workbench'),
+        target: new URL(fixture.origin).href, executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE,
+        content: '#campaign-waves [aria-current=step]', control: '#campaign-list', prepare: selectCampaign,
+        milestones: ['navigation', 'maintainer credential entry', 'campaign selected', 'current wave visible'],
+      });
+    }
+    process.stdout.write(JSON.stringify(result) + '\n');
   } finally {
     await browser.close();
   }

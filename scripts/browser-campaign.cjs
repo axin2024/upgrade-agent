@@ -84,8 +84,9 @@ async function main() {
     const before = fixture('provider-v1', '<?php\nnamespace Tax;\nfunction quote(string $sku): int { return 8; }\n', 'refs/heads/support/1.x');
     const compat = fixture('provider-compatible', '<?php\nnamespace Tax;\nfunction quote(string $sku): int { return 8; }\nfunction quoteCurrent(string $sku): int { return 9; }\n');
     const after = fixture('provider-v2', '<?php\nnamespace Tax;\nfunction quoteCurrent(string $sku): int { return 9; }\n');
-    const oldConsumer = fixture('checkout-v1', '<?php\nfunction checkout(): int { return \\Tax\\quote("A42"); }\n');
-    const newConsumer = fixture('checkout-v2', '<?php\nfunction checkout(): int { return \\Tax\\quoteCurrent("A42"); }\n');
+    const dynamicCall = 'function registerCheckout(object $service): void { $service->subscribe(); }\n';
+    const oldConsumer = fixture('checkout-v1', '<?php\nfunction checkout(): int { return \\Tax\\quote("A42"); }\n' + dynamicCall);
+    const newConsumer = fixture('checkout-v2', '<?php\nfunction checkout(): int { return \\Tax\\quoteCurrent("A42"); }\n' + dynamicCall);
     const oldInvoice = fixture('invoice-v1', '<?php\nfunction invoice(): int { return \\Tax\\quote("B42"); }\n', '');
     const newInvoice = fixture('invoice-v2', '<?php\nfunction invoice(): int { return \\Tax\\quoteCurrent("B42"); }\n');
     const provider = await register('provider', [before, compat, after]);
@@ -133,6 +134,14 @@ async function main() {
     assert.equal(response.status(), 200, await response.text());
     const data = await response.json();
     assert.equal(data.waves.length, 3);
+    assert.equal(data.impact.unresolved, 1);
+    assert.equal(data.impact.unresolved_calls.length, 1);
+    const dynamic = data.impact.unresolved_calls[0];
+    assert.equal(dynamic.repository, consumer);
+    assert.equal(dynamic.callsite.target, 'subscribe');
+    assert.equal(dynamic.callsite.confidence, 'unknown');
+    assert.equal(dynamic.callsite.location.path, 'src/tax.php');
+    assert.equal(dynamic.callsite.location.line, 3);
     const waves = ui('campaign-waves');
     await waves.locator('[data-wave=W1]').getByText('发布兼容契约', {exact: true}).waitFor();
     assert.equal(await waves.locator('[data-wave=W1]').getAttribute('aria-current'), 'step');
@@ -141,9 +150,11 @@ async function main() {
     await waves.locator('[data-wave=W3]').getByText('关闭兼容窗口', {exact: true}).waitFor();
     await waves.locator('[data-wave=W3]').getByText('W2 的所有仓库均已登记采纳回执', {exact: true}).waitFor();
     await page.getByText('策略对比与调用影响', { exact: true }).click();
-    await ui('campaign-impact').getByText(/php:tax\\quote · 2 处调用/i).press('Enter');
-    await ui('campaign-impact').getByText(/tax\/checkout/i).waitFor();
-    await ui('campaign-impact').getByText(/tax\/invoice/i).waitFor();
+    const contract = ui('campaign-impact').getByText(/php:tax\\quote · 2 处调用/i);
+    await contract.press('Enter');
+    const affected = contract.locator('xpath=..');
+    await affected.getByText(/tax\/checkout/i).waitFor();
+    await affected.getByText(/tax\/invoice/i).waitFor();
     await ui('campaign-change-repo').selectOption(provider);
     const base = `migration-campaigns/${campaign.campaign_id}`;
     const candidate = await change('campaign-generate', `${base}/candidates`);
@@ -164,6 +175,14 @@ async function main() {
     await other.locator('#campaign-list').selectOption(campaign.campaign_id);
     await other.locator('#campaign-waves [data-wave=W3]').getByText('W2 的所有仓库均已登记采纳回执', {exact: true}).waitFor();
     assert.equal(await other.locator('#campaign-wave-plan').evaluate(table => table.scrollWidth <= table.parentElement.clientWidth + 1), true);
+    await other.getByText('策略对比与调用影响', {exact: true}).press('Enter');
+    const dynamicHeading = other.getByText('待人工确认的动态调用', {exact: true});
+    await dynamicHeading.press('Enter');
+    const dynamicRow = dynamicHeading.locator('xpath=..').getByRole('listitem');
+    await dynamicRow.getByText('src/tax.php:3', {exact: true}).waitFor();
+    await dynamicRow.getByText('subscribe', {exact: true}).waitFor();
+    await dynamicRow.getByText(dynamic.callsite.reason, {exact: true}).waitFor();
+    if (output) await dynamicHeading.locator('xpath=..').screenshot({path: path.join(path.dirname(output), 'dynamic-call-390.png')});
     await other.locator('#campaign-candidate-id').fill(candidate.candidate_id);
     await other.locator('#campaign-find-candidate button').press('Enter');
     await other.locator('#campaign-hunks button').first().press('Enter');
@@ -179,6 +198,26 @@ async function main() {
     const stored = await decision.json();
     assert.equal(stored.hunks.find(item => item.hunk_id === firstHunk.hunk_id).decision, 'accept');
     await other.locator('#campaign-diff').getByText('已批准', {exact: true}).waitFor();
+    await other.locator('#campaign-diff').getByLabel('审阅决定', {exact: true}).selectOption('reset');
+    await other.locator('#campaign-diff').getByLabel('审阅理由', {exact: true}).fill('撤回这一块的批准，等待重审');
+    const [reset] = await Promise.all([
+      other.waitForResponse(value => new URL(value.url()).pathname.endsWith(`/hunks/${firstHunk.hunk_id}`)),
+      other.locator('#campaign-diff form button').press('Enter'),
+    ]);
+    assert.equal(reset.status(), 200, await reset.text());
+    const resetCandidate = await reset.json();
+    assert.equal(resetCandidate.candidate_hash, candidate.candidate_hash);
+    assert.equal(resetCandidate.revision, stored.revision + 1);
+    assert.deepEqual(resetCandidate.hunks.filter(item => item.decision === 'accept'), []);
+    await other.locator('#campaign-diff').getByText('待审阅', {exact: true}).waitFor();
+    const [readback] = await Promise.all([
+      other.waitForResponse(value => new URL(value.url()).pathname.endsWith(`/${base}/candidates/${candidate.candidate_id}`) && value.request().method() === 'GET'),
+      other.locator('#campaign-find-candidate button').press('Enter'),
+    ]);
+    assert.equal(readback.status(), 200, await readback.text());
+    assert.equal((await readback.json()).hunks.find(item => item.hunk_id === firstHunk.hunk_id).decision, 'reset');
+    await other.locator('#campaign-diff').getByText('撤回这一块的批准，等待重审', {exact: true}).waitFor();
+    if (output) await other.locator('#campaign-diff').screenshot({path: path.join(path.dirname(output), 'hunk-reset-390.png')});
     for (const width of [390, 320]) {
       await other.setViewportSize({ width, height: 850 });
       assert.ok(await other.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
@@ -189,7 +228,8 @@ async function main() {
     fs.writeFileSync(output, JSON.stringify({ browser: browser.version(), mobile_width: 390, legacy_campaign: legacy, new_campaign: data.campaign_id,
       revision: data.campaign_rev, waves: data.waves.map(wave => wave.wave_id), scope_rejected_before_decode: true,
       repository_current_pin: {branch: 'support/1.x', snapshot: before.snapshot.sha256, allowed_path: 'src', widths: [1376, 390]},
-      consumer_edges: [consumer, invoice], selected_candidate: candidate.candidate_id, approved_hunk: firstHunk.hunk_id,
+      consumer_edges: [consumer, invoice], dynamic_call: dynamic, selected_candidate: candidate.candidate_id,
+      approved_then_reset_hunk: firstHunk.hunk_id, candidate_hash: resetCandidate.candidate_hash, accepted_after_reset: [],
       mobile_widths: [390, 320], page_errors: errors }, null, 2));
   } finally {
     await browser.close();

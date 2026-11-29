@@ -211,7 +211,7 @@ function renderCampaign(campaign) {
       const location = edge.callsite.location;
       const item = campaignElement('li');
       item.append(campaignElement('strong', repoLabel(edge.repository)),
-        campaignElement('small', `${location.path}${location.line ? ':' + location.line : ''} · ${edge.callsite.confidence === 'unknown' ? '动态调用待确认' : edge.callsite.confidence === 'example' ? '契约示例' : '静态调用'}`));
+        campaignElement('small', `${location.path}${location.line ? ':' + location.line : ''} · ${edge.callsite.confidence === 'example' ? '契约示例' : '静态调用'}`));
       if (edge.callsite.reason) item.append(campaignElement('small', edge.callsite.reason));
       if (edge.callsite.example) item.append(campaignElement('pre', json(edge.callsite.example)));
       calls.append(item);
@@ -222,6 +222,21 @@ function renderCampaign(campaign) {
       example.append(campaignElement('summary', '旧响应示例'), campaignElement('pre', json(change.previous.response_example)));
       detail.append(example);
     }
+    field('campaign-impact').append(detail);
+  }
+  if (impact?.unresolved_calls?.length) {
+    const detail = campaignElement('details');
+    const calls = campaignElement('ul', undefined, 'history');
+    for (const {repository, callsite} of impact.unresolved_calls) {
+      const {path, line} = callsite.location;
+      const item = campaignElement('li');
+      item.append(campaignElement('strong', repoLabel(repository)),
+        campaignElement('small', `${path}${line ? ':' + line : ''}`));
+      if (callsite.target) item.append(campaignElement('code', callsite.target));
+      if (callsite.reason) item.append(campaignElement('small', callsite.reason));
+      calls.append(item);
+    }
+    detail.append(campaignElement('summary', '待人工确认的动态调用'), calls);
     field('campaign-impact').append(detail);
   }
 }

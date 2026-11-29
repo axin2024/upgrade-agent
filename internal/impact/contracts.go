@@ -63,9 +63,10 @@ type ContractChange struct {
 }
 
 type ContractImpact struct {
-	Changes       []ContractChange `json:"changes"`
-	ConsumerCount int              `json:"consumer_count"`
-	Unresolved    int              `json:"unresolved"`
+	Changes         []ContractChange `json:"changes"`
+	ConsumerCount   int              `json:"consumer_count"`
+	Unresolved      int              `json:"unresolved"`
+	UnresolvedCalls []ContractEdge   `json:"unresolved_calls,omitempty"`
 }
 
 func IndexContracts(repo snapshot.Snapshot) (ContractCatalog, error) {
@@ -140,8 +141,13 @@ func CompareContracts(previous, current ContractCatalog, consumers []ContractCon
 	for _, consumer := range consumers {
 		result.Unresolved += consumer.Catalog.Unresolved
 		for _, call := range consumer.Catalog.Calls {
+			edge := ContractEdge{Repository: consumer.Repository, Call: call}
+			if call.Confidence == "unknown" {
+				result.UnresolvedCalls = append(result.UnresolvedCalls, edge)
+				continue
+			}
 			idx, ok := changed[call.Target]
-			if !ok || call.Confidence == "unknown" {
+			if !ok {
 				continue
 			}
 			change := &result.Changes[idx]
@@ -149,7 +155,7 @@ func CompareContracts(previous, current ContractCatalog, consumers []ContractCon
 				!slices.ContainsFunc(call.Fields, func(field string) bool { return slices.Contains(change.RemovedFields, field) }) {
 				continue
 			}
-			change.ConsumerEdges = append(change.ConsumerEdges, ContractEdge{Repository: consumer.Repository, Call: call})
+			change.ConsumerEdges = append(change.ConsumerEdges, edge)
 		}
 	}
 	return result, nil

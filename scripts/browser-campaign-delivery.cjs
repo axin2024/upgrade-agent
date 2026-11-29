@@ -71,7 +71,11 @@ async function inspectMatrix(browser) {
     assert.equal(await failedRow.count(), 1);
     await useKey(page, failedRow.locator('td > details > summary'), 'Enter');
     await failedRow.getByText(latest.evidence_sha256, { exact: true }).waitFor();
-    await failedRow.getByText(latest.response_excerpt, { exact: true }).waitFor();
+    const excerpt = failedRow.locator('details[open] > .campaign-excerpt');
+    assert.equal(await excerpt.textContent(), latest.response_excerpt);
+    await useKey(page, failedRow.getByRole('button', { name: '定位失败输出' }), 'Enter');
+    const firstLine = latest.response_excerpt.split('\n').findIndex(line => line.trim()) + 1;
+    assert.equal(await excerpt.locator(`[data-line="${firstLine}"]`).evaluate(line => line === document.activeElement), true);
     await capture(page, 'failed-matrix-evidence');
     await useKey(page, failedRow.getByRole('button', { name: `返回波次 ${matrix.wave_id}` }), 'Enter');
     assert.equal(await sameWave.evaluate(row => row === document.activeElement), true);
@@ -86,6 +90,9 @@ async function inspectUsage(browser) {
   for (const width of [1376, 390]) {
     const page = await enterCampaign(browser, width);
     const candidate = await readByID(page, 'candidate', fixture.metered, 'candidates');
+    const diff = page.locator('#campaign-diff');
+    await diff.getByText('冻结快照差异', { exact: true }).waitFor();
+    await diff.getByText(`本地模型${candidate.hunks[0].suggested ? '选中' : '未选中'}`, { exact: true }).waitFor();
     const usage = page.locator('#campaign-model-usage');
     await usage.getByText('实时推理', { exact: true }).waitFor();
     await usage.getByText('模型服务返回的 token', { exact: true }).waitFor();

@@ -84,6 +84,10 @@ pre { font: .83rem/1.5 ui-monospace, Consolas, monospace; margin: 8px 0; color: 
 .campaign-files nav { display: grid; gap: 6px; margin-top: 10px; }
 .campaign-files .file { background: transparent; color: var(--accent); text-align: left; border-color: transparent; white-space: normal; overflow-wrap: anywhere; }
 .campaign-files .file[aria-current=true], #campaign-waves [aria-current=step] { background: #eee8fa; border-color: #d2c4ee; }
+.campaign-wave-notes { display: grid; gap: 4px; }
+.campaign-excerpt { white-space: pre-wrap; overflow-wrap: anywhere; }
+.campaign-excerpt [data-line]::before { content: attr(data-line); display: inline-block; min-width: 2ch; margin-inline-end: .5em; opacity: .8; }
+.campaign-excerpt [data-line]:focus { outline: 2px solid currentColor; outline-offset: 2px; }
 .campaign-diff { min-width: 0; border: 1px solid var(--border); padding: 12px; border-radius: 8px; }
 .campaign-diff h4 { margin: 0 0 5px; overflow-wrap: anywhere; }
 .patch-frame { margin: 10px 0; border: 1px solid var(--border); border-radius: 8px; }
@@ -107,7 +111,9 @@ pre { font: .83rem/1.5 ui-monospace, Consolas, monospace; margin: 8px 0; color: 
   .patch-columns { display: flex; flex-wrap: wrap; gap: 4px; }
   .patch-empty, .patch-context-copy { display: none; }
   .patch-row .patch-line { border-inline-start: 0; }
-  #campaign-matrix { table-layout: fixed; }
+  #campaign-wave-plan, #campaign-matrix { table-layout: fixed; }
+  #campaign-wave-plan th:first-child { width: 4em; }
+  #campaign-wave-plan th, #campaign-wave-plan td { overflow-wrap: anywhere; }
   #campaign-matrix th:last-child { width: 42%; }
   #campaign-matrix th, #campaign-matrix td, #campaign-matrix button, #campaign-matrix pre { overflow-wrap: anywhere; }
   #campaign-matrix pre, #campaign-matrix button { white-space: pre-wrap; }

@@ -133,7 +133,13 @@ async function main() {
     assert.equal(response.status(), 200, await response.text());
     const data = await response.json();
     assert.equal(data.waves.length, 3);
-    await ui('campaign-waves').getByRole('row').nth(2).waitFor();
+    const waves = ui('campaign-waves');
+    await waves.locator('[data-wave=W1]').getByText('发布兼容契约', {exact: true}).waitFor();
+    assert.equal(await waves.locator('[data-wave=W1]').getAttribute('aria-current'), 'step');
+    await waves.locator('[data-wave=W2]').getByText('消费仓可并行准备补丁并独立审阅', {exact: true}).waitFor();
+    await waves.locator('[data-wave=W2]').getByText('W1 的所有仓库均已登记采纳回执', {exact: true}).waitFor();
+    await waves.locator('[data-wave=W3]').getByText('关闭兼容窗口', {exact: true}).waitFor();
+    await waves.locator('[data-wave=W3]').getByText('W2 的所有仓库均已登记采纳回执', {exact: true}).waitFor();
     await page.getByText('策略对比与调用影响', { exact: true }).click();
     await ui('campaign-impact').getByText(/php:tax\\quote · 2 处调用/i).press('Enter');
     await ui('campaign-impact').getByText(/tax\/checkout/i).waitFor();
@@ -143,6 +149,8 @@ async function main() {
     const candidate = await change('campaign-generate', `${base}/candidates`);
     assert.equal(candidate.state, 'ready');
     await ui('campaign-diff').getByText('建议补丁', {exact: true}).waitFor();
+    await ui('campaign-diff').getByText('冻结快照差异', {exact: true}).waitFor();
+    await ui('campaign-diff').getByText('确定性规则选中', {exact: true}).waitFor();
     const other = await browser.newPage({viewport: {width: 390, height: 850}});
     other.setDefaultTimeout(15000);
     other.on('pageerror', error => errors.push(error.message));
@@ -154,6 +162,8 @@ async function main() {
     await openCampaign.press('Enter');
     await other.locator(`#campaign-list option[value="${campaign.campaign_id}"]`).waitFor({state: 'attached'});
     await other.locator('#campaign-list').selectOption(campaign.campaign_id);
+    await other.locator('#campaign-waves [data-wave=W3]').getByText('W2 的所有仓库均已登记采纳回执', {exact: true}).waitFor();
+    assert.equal(await other.locator('#campaign-wave-plan').evaluate(table => table.scrollWidth <= table.parentElement.clientWidth + 1), true);
     await other.locator('#campaign-candidate-id').fill(candidate.candidate_id);
     await other.locator('#campaign-find-candidate button').press('Enter');
     await other.locator('#campaign-hunks button').first().press('Enter');

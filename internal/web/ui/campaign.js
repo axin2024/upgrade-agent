@@ -167,8 +167,22 @@ function renderCampaign(campaign) {
   refillOptions(field('campaign-change-repo'), (wave?.repositories || []).filter(item => estateRepo(item.repository_id)?.owner === workspace.actor)
     .map(item => [item.repository_id, repoLabel(item.repository_id)]), '选择当前波次仓库');
   field('campaign-waves').replaceChildren(...(campaign.waves || []).map((item, index) => {
-    const step = makeCampaignCells(item.wave_id, item.description, item.repositories.map(repo => repoLabel(repo.repository_id)).join('、'),
-      index < campaign.active_wave ? '已完成' : index === campaign.active_wave ? '当前波次' : `等待 ${campaign.waves[index - 1].wave_id}`);
+    const prior = campaign.waves[index - 1];
+    const state = index < campaign.active_wave ? '已完成' : index === campaign.active_wave ? '当前波次' : `等待 ${prior.wave_id}`;
+    const conditions = campaignElement('div', undefined, 'campaign-wave-notes');
+    conditions.append(campaignElement('strong', state), campaignElement('span', prior
+      ? `${prior.wave_id} 的所有仓库均已登记采纳回执` : '冻结迁移计划'));
+    const release = campaignElement('div', undefined, 'campaign-wave-notes');
+    if (campaign.strategy === 'one-cut') {
+      release.append(campaignElement('strong', '协调发布契约与消费仓'));
+    } else if (index === 1) {
+      release.append(campaignElement('strong', '迁移消费仓'));
+      if (item.repositories.length > 1) release.append(campaignElement('span', '消费仓可并行准备补丁并独立审阅'));
+    } else {
+      release.append(campaignElement('strong', index === 0 ? '发布兼容契约' : '关闭兼容窗口'));
+    }
+    conditions.append(campaignElement('span', '登记采纳前须完成补丁审批和矩阵演练'));
+    const step = makeCampaignCells(item.wave_id, release, item.repositories.map(repo => repoLabel(repo.repository_id)).join('、'), conditions);
     step.dataset.wave = item.wave_id;
     step.tabIndex = -1;
     if (index === campaign.active_wave) step.setAttribute('aria-current', 'step');
@@ -266,7 +280,8 @@ function renderHunk(candidate, item, focus) {
   const copy = campaignButton('复制路径', () => navigator.clipboard.writeText(item.path));
   panel.replaceChildren(heading, campaignElement('p', `${repoLabel(candidate.repository_id)} · ${candidate.wave_id}`), copy,
     campaignFacts(campaignElement('dl', undefined, 'facts'), [
-      ['原始快照', candidate.base_snapshot], ['目标快照', candidate.target_snapshot], ['建议来源', candidate.mode === 'model' ? '本地模型' : '确定性差异'],
+      ['原始快照', candidate.base_snapshot], ['目标快照', candidate.target_snapshot], ['补丁来源', '冻结快照差异'],
+      ['建议选择', `${candidate.mode === 'model' ? '本地模型' : '确定性规则'}${item.suggested ? '选中' : '未选中'}`],
       ['补丁审批', hunkStatus(item)], ['评审人', item.reviewer], ['评审理由', item.reason],
     ]), showPatch(item.patch));
   const edges = estateCampaign?.impact?.changes?.flatMap(change => change.consumer_edges.map(edge => ({edge, target: change.previous.target}))) || [];
@@ -400,8 +415,19 @@ function renderEstateRehearsal(result) {
           ['耗时', `${attempt.milliseconds} ms`], ['输出字节', `${attempt.output_bytes} B`], ['证据摘要', attempt.evidence_sha256],
         ]));
       if (attempt.response_excerpt) {
-        const log = campaignElement('pre', attempt.response_excerpt);
-        log.tabIndex = 0;
+        const log = campaignElement('pre', undefined, 'campaign-excerpt');
+        const lines = attempt.response_excerpt.split('\n').map((line, index) => {
+          const source = campaignElement('span', line);
+          source.dataset.line = index + 1;
+          if (index > 0) log.append('\n');
+          log.append(source);
+          return source;
+        });
+        const firstOutput = lines.find(line => line.textContent.trim()) || lines[0];
+        firstOutput.tabIndex = -1;
+        if (attempt.state !== 'passed') {
+          execution.append(campaignButton('定位失败输出', () => firstOutput.focus(), 'secondary'));
+        }
         execution.append(log);
       }
       details.append(execution);

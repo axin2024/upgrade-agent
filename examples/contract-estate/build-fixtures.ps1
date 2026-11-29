@@ -40,8 +40,8 @@ foreach ($version in 'old','compat','final') {
         'src/test.php' = "<?php`n" + '$_SERVER["REQUEST_URI"] = "' + $(if ($version -eq 'final') { '/v2/quote' } else { '/v1/quote' }) +
             '"; ob_start(); require __DIR__."/router.php"; $quote = json_decode(ob_get_clean(), true); if (array_sum($quote) !== 1200) exit(1);'
     }
-    if ($version -ne 'final') { $files['contracts/quote-v1.http.json'] = New-HTTPContract producer '/v1/quote' minor }
-    if ($version -ne 'old') { $files['contracts/quote-v2.http.json'] = New-HTTPContract producer '/v2/quote' amount_minor }
+    if ($version -ne 'final') { $files['contracts/quote-v1.http.json'] = New-HTTPContract provider '/v1/quote' minor }
+    if ($version -ne 'old') { $files['contracts/quote-v2.http.json'] = New-HTTPContract provider '/v2/quote' amount_minor }
     Save-ContractFixture "provider-$version" $files 'src,contracts'
 }
 

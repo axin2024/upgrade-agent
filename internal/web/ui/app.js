@@ -152,6 +152,7 @@ async function loadPlan(id) {
   field('model-budget').hidden = result.model_budget_tokens === 0;
   text('model-budget', '模型预算上限 ' + result.model_budget_tokens.toLocaleString() + ' token');
   text('findings', json({ constraints: result.inventory.constraints, toolchain_gaps: result.inventory.toolchain_gaps }));
+  renderDependencyVersions(result);
   renderFindings(result);
   field('blockers').replaceChildren();
   for (const blocker of result.resolution.blockers || []) {
@@ -181,6 +182,32 @@ async function loadPlan(id) {
     row.append(controls);
     field('batches').append(row);
   }
+}
+
+function renderDependencyVersions(plan) {
+  const locked = new Map((plan.inventory.locked || []).map((item) => [item.name, item.version]));
+  const candidate = new Map((plan.resolution.selected || []).map((item) => [item.name, item.version]));
+  const target = new Map(Object.entries(plan.targets || {}));
+  const names = [...new Set([...target.keys(), ...locked.keys(), ...candidate.keys()])].sort(
+    (first, second) => Number(target.has(second)) - Number(target.has(first)) || first.localeCompare(second));
+  const lock = plan.inventory.lock_sha256;
+  text('dependency-baseline', '计划基线 ' + plan.baseline + (lock ? ' · 锁文件 ' + lock : ' · 锁文件未采集'));
+  field('dependency-empty').hidden = names.length > 0;
+  field('dependency-table').hidden = names.length === 0;
+  const rows = names.map((name) => {
+    const row = document.createElement('tr');
+    const label = document.createElement('th');
+    label.scope = 'row';
+    label.textContent = name;
+    row.append(label);
+    for (const version of [locked.get(name), target.get(name), candidate.get(name)]) {
+      const cell = document.createElement('td');
+      cell.textContent = version || '—';
+      row.append(cell);
+    }
+    return row;
+  });
+  field('dependency-versions').replaceChildren(...rows);
 }
 
 async function findPlans(reset) {

@@ -44,6 +44,9 @@ input[type=file] { margin-bottom: 8px; }
 .plan-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; }
 .plan-heading button { margin-left: auto; }
 .table-wrap { overflow-x: auto; }
+#dependency-baseline { overflow-wrap: anywhere; }
+#dependency-table { max-height: 19rem; margin-bottom: 12px; }
+#dependency-table th, #dependency-table td { overflow-wrap: anywhere; }
 table { border-collapse: collapse; width: 100%; text-align: left; font-size: .88rem; }
 th, td { padding: 8px 6px; border-bottom: 1px solid var(--border); }
 td button + button { margin-left: 8px; }

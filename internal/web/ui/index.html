@@ -158,6 +158,15 @@
               <div class="plan-heading"><span>依赖解析</span><strong id="resolution"></strong><button id="export" class="secondary">导出已采纳批次</button></div>
               <p id="model-budget" class="muted"></p>
               <div id="blockers"></div>
+              <details id="dependency-inventory" open>
+                <summary>依赖版本</summary>
+                <p id="dependency-baseline" class="muted"></p>
+                <p id="dependency-empty" class="muted" hidden>当前快照与计划未列出包版本。</p>
+                <div id="dependency-table" class="table-wrap" tabindex="0" role="region" aria-label="依赖版本明细"><table>
+                  <thead><tr><th scope="col">依赖</th><th scope="col">当前锁定</th><th scope="col">目标约束</th><th scope="col">候选版本</th></tr></thead>
+                  <tbody id="dependency-versions"></tbody>
+                </table></div>
+              </details>
               <div class="table-wrap"><table><thead><tr><th>批次</th><th>影响</th><th>前置批</th><th>验证任务</th><th>候选</th></tr></thead><tbody id="batches"></tbody></table></div>
               <details id="impact">
                 <summary>盘点与调用位置</summary>

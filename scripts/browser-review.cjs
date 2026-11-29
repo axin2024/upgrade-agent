@@ -107,6 +107,23 @@ async function main() {
     await match.waitFor({ state: 'visible' });
     assert.equal(await match.textContent(), 'pricing-v1 · ' + plan.slice(0, 12));
     await match.click();
+    const planned = await readJson(page, origin, token, '/plans/' + plan);
+    const framework = ['upgrade-lab/framework', '1.0.0', '^2.0', '2.0.0'];
+    async function readVersions(screen) {
+      const row = screen.locator('#dependency-versions').getByRole('row').filter({hasText: 'upgrade-lab/framework'});
+      await row.waitFor();
+      const fields = [await row.getByRole('rowheader').textContent(), ...(await row.getByRole('cell').allTextContents())];
+      assert.deepEqual(fields, framework);
+      const baselineLabel = await screen.locator('#dependency-baseline').textContent();
+      assert.equal(baselineLabel, '计划基线 ' + planned.baseline + ' · 锁文件 ' + planned.inventory.lock_sha256);
+      return fields;
+    }
+    await readVersions(page);
+    await page.setViewportSize({width: 390, height: 850});
+    assert.deepEqual(await readVersions(page), framework);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await page.locator('#dependency-inventory').screenshot({path: path.join(path.dirname(output), 'dependency-versions-390.png')});
+    await page.setViewportSize({width: 1380, height: 1040});
     await page.locator('#impact > summary').click();
     const firstFinding = page.locator('#finding-locations button').first();
     const location = await firstFinding.textContent();
@@ -139,12 +156,18 @@ async function main() {
     const confirmed = await readJson(page, origin, maintainer, '/workspace');
     assert.equal(confirmed.revision, moved.revision + 1);
     assert.equal(confirmed.baseline, JSON.parse(fs.readFileSync(proposedFile, 'utf8')).snapshot.sha256);
+    await page.locator('#plan-id').fill(plan);
+    await page.locator('#load-plan button').click();
+    await readVersions(page);
+    assert.notEqual(confirmed.baseline, planned.baseline);
     assert.deepEqual(errors, []);
     fs.writeFileSync(output, JSON.stringify({
       browser: browser.version(), request_id: key, persisted_across_reload: true,
       dropped_prepare_response: true, dropped_execution_response: true, ...observed,
       receipt_items: body.items, applied_audit_count: 1,
       source_location: location, found_migrated_plan_by_target: true,
+      frozen_dependency: {baseline: planned.baseline, lock_sha256: planned.inventory.lock_sha256, framework,
+        reopened_after_baseline_changed_to: confirmed.baseline},
       baseline_preview: { before_revision: original.revision, concurrent_revision: moved.revision,
         confirmed_revision: confirmed.revision, stale_preview_rejected: true, removed_file: 'composer.lock' },
     }, null, 2) + '\n');

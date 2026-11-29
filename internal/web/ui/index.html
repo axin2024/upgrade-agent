@@ -102,6 +102,8 @@
                 </form>
                 <form id="campaign-find-candidate" class="inline"><input id="campaign-candidate-id" aria-label="候选编号" placeholder="候选编号" required><button class="secondary">读回候选</button></form>
                 <p id="campaign-model-status" class="muted"></p>
+                <dl id="campaign-model-usage" class="facts" aria-label="候选用量" hidden></dl>
+                <div id="campaign-linked-rehearsal"></div>
                 <div id="campaign-review" class="campaign-review" hidden>
                   <aside class="campaign-files" aria-label="波次仓库与文件">
                     <label for="campaign-review-repo">波次仓库</label>
@@ -115,9 +117,9 @@
                 <h3>联合演练</h3>
                 <button id="campaign-submit-rehearsal" type="button">排入演练</button>
                 <form id="campaign-find-rehearsal" class="inline"><input id="campaign-rehearsal-id" aria-label="演练编号" placeholder="演练编号" required><button class="secondary">读回矩阵</button></form>
-                <p id="campaign-matrix-state" class="muted"></p>
+                <p id="campaign-matrix-state" class="muted" role="status"></p>
                 <button id="campaign-retry-rehearsal" type="button" hidden>重试失败组合</button>
-                <div class="table-wrap"><table><thead><tr><th>组合</th><th>消费方</th><th>结果</th><th>证据</th></tr></thead><tbody id="campaign-pairs"></tbody></table></div>
+                <div class="table-wrap"><table id="campaign-matrix"><thead><tr><th>组合</th><th>消费方</th><th>结果</th><th>证据</th></tr></thead><tbody id="campaign-pairs"></tbody></table></div>
               </section>
               <section>
                 <h3>仓库交付</h3>

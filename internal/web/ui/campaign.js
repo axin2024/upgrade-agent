@@ -3,7 +3,7 @@
 let estateRepos = [];
 let estateCampaign, estateCandidate, estateRehearsal, estateBundle;
 const reviewPositions = new Map();
-let reviewRequest = 0;
+let reviewRequest = 0, rehearsalRequest = 0;
 
 const estateEndpoint = 'estate/repositories';
 const campaignEndpoint = 'migration-campaigns';
@@ -17,7 +17,8 @@ const activeCampaignWave = () => estateCampaign?.waves?.[estateCampaign.active_w
 const campaignStates = {pending: '待授权或导入', indexed: '已索引', inventory: '盘点中', frozen: '已冻结', partial: '部分采纳', delivered: '已交付',
   queued: '排队中', running: '执行中', passed: '通过', blocked: '未通过', ready: '可使用', adopted: '已采纳',
   failed: '失败', rejected: '已拒绝', 'dependency-unavailable': '依赖不可用', timeout: '超时', unavailable: '环境不可用', cancelled: '取消',
-  legacy: '单仓历史活动', drifted: '基线已变更'};
+  legacy: '单仓历史活动', drifted: '基线已变更', complete: '已完成', incomplete: '输出不完整',
+  malformed: '响应格式有误', 'provider-error': '模型服务报错'};
 const campaignLabel = (key) => campaignStates[key] || key;
 
 function campaignElement(tag, value, className) {
@@ -54,6 +55,7 @@ function refillOptions(select, entries, placeholder, preferred = select.value) {
 
 function resetCampaignWorkspace() {
   reviewRequest++;
+  rehearsalRequest++;
   reviewPositions.clear();
   estateRepos = [];
   estateCampaign = estateCandidate = estateRehearsal = estateBundle = undefined;
@@ -63,8 +65,10 @@ function resetCampaignWorkspace() {
   field('estate-catalog-panel').hidden = true;
   field('campaign-consumers').replaceChildren();
   for (const id of ['estate-repo-info', 'estate-catalog-output', 'campaign-state', 'campaign-matrix-state', 'campaign-bundle-state', 'campaign-model-status']) text(id, '');
+  field('campaign-model-usage').hidden = true;
+  field('campaign-model-usage').replaceChildren();
   field('campaign-review').hidden = true;
-  for (const id of ['campaign-impact', 'campaign-hunks', 'campaign-diff', 'campaign-pairs', 'campaign-waves']) field(id).replaceChildren();
+  for (const id of ['campaign-impact', 'campaign-hunks', 'campaign-diff', 'campaign-pairs', 'campaign-waves', 'campaign-linked-rehearsal']) field(id).replaceChildren();
   for (const id of ['estate-register', 'estate-policy', 'estate-import', 'campaign-create', 'campaign-legacy-import', 'campaign-find-candidate', 'campaign-find-rehearsal', 'campaign-find-bundle', 'campaign-rebase', 'campaign-adopt']) field(id).reset();
 }
 
@@ -132,6 +136,7 @@ function addCampaignConsumer() {
 function renderCampaign(campaign) {
   if (campaign.campaign_id !== estateCampaign?.campaign_id || campaign.active_wave !== estateCampaign?.active_wave) {
     reviewRequest++;
+    rehearsalRequest++;
     estateCandidate = undefined;
     renderEstateRehearsal(undefined);
     renderEstateBundle(undefined);
@@ -305,6 +310,43 @@ function renderHunk(candidate, item, focus) {
   panel.append(form);
 }
 
+function renderCampaignUsage(candidate) {
+  const list = field('campaign-model-usage');
+  list.hidden = !candidate;
+  const usage = candidate?.usage;
+  if (!usage) {
+    campaignFacts(list, candidate ? [['模型用量', candidate.mode === 'rule' ? '确定性差异未调用模型' : '暂无计数记录']] : []);
+    return;
+  }
+  const mode = {live: '实时推理', recorded: '离线录制'}[usage.mode] || usage.mode;
+  const counts = usage.metered
+    ? [['计数口径', '模型服务返回的 token'], ['输入', `${usage.prompt_tokens} token`], ['输出', `${usage.completion_tokens} token`]]
+    : [['计数口径', '模型服务未返回 token，用量未知']];
+  campaignFacts(list, [
+    ['运行方式', mode], ['模型', usage.model], ['服务', usage.provider],
+    ['用量记录', campaignLabel(usage.state)], ...counts,
+    ['耗时', usage.request_sha256 ? `${usage.duration_ms} ms` : undefined],
+  ]);
+}
+
+function renderLinkedRehearsal() {
+  const panel = field('campaign-linked-rehearsal');
+  panel.replaceChildren();
+  if (!estateCandidate || estateRehearsal?.wave_id !== estateCandidate.wave_id) return;
+  const pairs = estateRehearsal.pairs?.filter(pair => [pair.provider, pair.consumer].some(pin =>
+    pin.repository_id === estateCandidate.repository_id && pin.snapshot_id === estateCandidate.target_snapshot) && pair.evidence?.length) || [];
+  if (!pairs.length) return;
+  const first = pairs.find(pair => pair.state !== 'passed') || pairs[0];
+  panel.append(campaignButton(`查看目标快照的演练证据 · ${estateRehearsal.wave_id} · ${pairs.length} 个组合`, () => {
+    const detail = Array.from(field('campaign-pairs').rows).find(row => row.dataset.pair === first.pair_id)?.querySelector('td > details');
+    if (!detail) return;
+    detail.open = true;
+    const attempt = Array.from(detail.querySelectorAll(':scope > details')).at(-1);
+    if (attempt) attempt.open = true;
+    detail.querySelector('summary').focus();
+  }));
+}
+
 function renderEstateCandidate(candidate, focus = false, preferredRepo = candidate?.repository_id) {
   estateCandidate = candidate;
   const selection = field('campaign-review-repo');
@@ -316,8 +358,9 @@ function renderEstateCandidate(candidate, focus = false, preferredRepo = candida
   field('campaign-review').hidden = !repositories.size;
   field('campaign-candidate-id').value = candidate?.candidate_id || '';
   text('campaign-model-status', candidate ? `${campaignLabel(candidate.state)} · ${candidate.hunks?.length || 0} 个补丁 · ${candidate.candidate_hash || candidate.candidate_id}` +
-    (candidate.failure ? ` · ${candidate.failure}` : '') +
-    (candidate.usage ? ` · ${candidate.usage.model || '本地模型'} · ${candidate.usage.duration_ms} ms · 输入 ${candidate.usage.prompt_tokens} token · 输出 ${candidate.usage.completion_tokens} token` : '') : '');
+    (candidate.failure ? ` · ${candidate.failure}` : '') : '');
+  renderCampaignUsage(candidate);
+  renderLinkedRehearsal();
   const list = field('campaign-hunks');
   const panel = field('campaign-diff');
   list.replaceChildren();
@@ -338,12 +381,13 @@ function renderEstateCandidate(candidate, focus = false, preferredRepo = candida
 function renderEstateRehearsal(result) {
   estateRehearsal = result;
   field('campaign-rehearsal-id').value = result?.rehearsal_id || '';
-  text('campaign-matrix-state', result ? `${campaignLabel(result.state)} · ${result.pairs?.length || 0} 个组合 · ${result.matrix_id}` : '');
+  text('campaign-matrix-state', result ? `${campaignLabel(result.state)} · 波次 ${result.wave_id} · ${result.pairs?.length || 0} 个组合 · 演练 ${result.rehearsal_id} · 矩阵 ${result.matrix_id}` : '');
   field('campaign-retry-rehearsal').hidden = result?.state !== 'blocked' || !can('verifier');
   field('campaign-pairs').replaceChildren(...(result?.pairs || []).map(pair => {
     const details = campaignElement('details');
     details.append(campaignElement('summary', `查看证据 · ${pair.evidence?.length || 0} 次执行`),
       campaignFacts(campaignElement('dl', undefined, 'facts'), [
+        ['演练编号', result.rehearsal_id], ['组合编号', pair.pair_id],
         ['提供方', repoLabel(pair.provider.repository_id)], ['提供方输入', pair.provider.snapshot_id],
         ['消费方输入', pair.consumer.snapshot_id], ['测试文件', `${pair.provider_test} · ${pair.consumer_test}`],
       ]));
@@ -370,9 +414,21 @@ function renderEstateRehearsal(result) {
       }, 'secondary'));
     }
     const row = makeCampaignCells(pair.combination, repoLabel(pair.consumer.repository_id), campaignLabel(pair.state), details);
+    row.dataset.pair = pair.pair_id;
     row.classList.toggle('failed-pair', result.failed_pairs?.includes(pair.pair_id) || pair.state === 'failed');
     return row;
   }));
+  renderLinkedRehearsal();
+}
+
+async function updateEstateRehearsal(request) {
+  const revision = ++rehearsalRequest;
+  try {
+    const result = await request;
+    if (rehearsalRequest === revision) renderEstateRehearsal(result);
+  } catch (error) {
+    if (rehearsalRequest === revision) throw error;
+  }
 }
 
 function renderEstateBundle(bundle) {
@@ -512,11 +568,11 @@ handle('campaign-find-candidate', 'submit', async () => {
 });
 handle('campaign-submit-rehearsal', 'click', async () => {
   const wave = activeCampaignWave().wave_id;
-  renderEstateRehearsal(await api(campaignPath() + '/rehearsals', {campaign_rev: estateCampaign.campaign_rev, wave_id: wave,
+  await updateEstateRehearsal(api(campaignPath() + '/rehearsals', {campaign_rev: estateCampaign.campaign_rev, wave_id: wave,
     repo_digests: campaignRepoDigests(estateCampaign, wave), contract_set: estateCampaign.contract_set, runner_profile: estateCampaign.runner_profile}));
 });
-handle('campaign-find-rehearsal', 'submit', async () => renderEstateRehearsal(await api(campaignPath() + '/rehearsals/' + encodeURIComponent(value('campaign-rehearsal-id')))));
-handle('campaign-retry-rehearsal', 'click', async () => renderEstateRehearsal(await api(`${campaignPath()}/rehearsals/${estateRehearsal.rehearsal_id}/retry`, {})));
+handle('campaign-find-rehearsal', 'submit', () => updateEstateRehearsal(api(campaignPath() + '/rehearsals/' + encodeURIComponent(value('campaign-rehearsal-id')))));
+handle('campaign-retry-rehearsal', 'click', () => updateEstateRehearsal(api(`${campaignPath()}/rehearsals/${estateRehearsal.rehearsal_id}/retry`, {})));
 handle('campaign-find-bundle', 'submit', async () => renderEstateBundle(await api(campaignPath() + '/bundles/' + encodeURIComponent(value('campaign-bundle-id')))));
 handle('campaign-export-bundle', 'click', async () => {
   if (!estateCandidate || !estateRehearsal) throw new Error('请先读回已审阅的候选和通过的演练。');

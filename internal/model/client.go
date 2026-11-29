@@ -193,16 +193,17 @@ func (c *Client) suggest(ctx context.Context, choices []Choice, maxTokens int, s
 			Finish string `json:"finish_reason"`
 		} `json:"choices"`
 		Usage *struct {
-			Prompt     int `json:"prompt_tokens"`
-			Completion int `json:"completion_tokens"`
+			Prompt     *int `json:"prompt_tokens"`
+			Completion *int `json:"completion_tokens"`
 		} `json:"usage"`
 	}
 	if err := json.Unmarshal(raw, &parsed); err != nil || len(parsed.Choices) != 1 {
 		usage.State = "malformed"
 		return Guidance{}, usage, errors.New("model must return one completion")
 	}
-	if parsed.Usage != nil && parsed.Usage.Prompt >= 0 && parsed.Usage.Completion >= 0 {
-		usage.Metered, usage.PromptTokens, usage.CompletionTokens = true, parsed.Usage.Prompt, parsed.Usage.Completion
+	if counts := parsed.Usage; counts != nil && counts.Prompt != nil && counts.Completion != nil &&
+		*counts.Prompt >= 0 && *counts.Completion >= 0 {
+		usage.Metered, usage.PromptTokens, usage.CompletionTokens = true, *counts.Prompt, *counts.Completion
 	}
 	if parsed.Choices[0].Finish != "stop" {
 		usage.State = "incomplete"

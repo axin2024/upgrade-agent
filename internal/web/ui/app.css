@@ -107,4 +107,10 @@ pre { font: .83rem/1.5 ui-monospace, Consolas, monospace; margin: 8px 0; color: 
   .patch-columns { display: flex; flex-wrap: wrap; gap: 4px; }
   .patch-empty, .patch-context-copy { display: none; }
   .patch-row .patch-line { border-inline-start: 0; }
+  #campaign-matrix { table-layout: fixed; }
+  #campaign-matrix th:last-child { width: 42%; }
+  #campaign-matrix th, #campaign-matrix td, #campaign-matrix button, #campaign-matrix pre { overflow-wrap: anywhere; }
+  #campaign-matrix pre, #campaign-matrix button { white-space: pre-wrap; }
+  #campaign-matrix .facts { grid-template-columns: minmax(0, 1fr); }
+  #campaign-matrix .facts dd + dt { margin-top: 5px; }
 }

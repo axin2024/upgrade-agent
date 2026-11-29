@@ -242,6 +242,11 @@ func Fetch() (map[string]int, error) {
 		if result.State != "passed" {
 			t.Fatalf("A9 wave %s actual matrix did not pass: %+v", wave.ID, result)
 		}
+		if browser != nil && index == 0 {
+			metered, unmetered := campaignUsageFixture(t, store, maintainer, campaign, provider.ID, key)
+			browser.run("usage", map[string]any{"campaign": campaign.ID, "matrix": result, "token": browserTokens["reviewer"],
+				"metered": metered, "unmetered": unmetered}, nil)
+		}
 		reportIDs = append(reportIDs, result.EvidenceRefs...)
 		var priorBundle CampaignBundle
 		for j, change := range wave.Changes {
@@ -429,6 +434,35 @@ func verifyCampaignModel(t *testing.T, store *Store, owner Identity, campaign Mi
 		t.Fatalf("A8 model escaped scope or rejected usage was lost: %+v", out.Usage)
 	}
 	t.Log("A8 unauthorized proposed index rejected and usage persisted")
+}
+
+func campaignUsageFixture(t *testing.T, store *Store, owner Identity, campaign MigrationCampaign, provider string, key func() string) (string, string) {
+	t.Helper()
+	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		counts := `{"prompt_tokens":0,"completion_tokens":12}`
+		if strings.HasPrefix(r.URL.Path, "/partial/") {
+			counts = `{"prompt_tokens":31}`
+		}
+		_, _ = fmt.Fprintf(w, `{"choices":[{"message":{"content":"{\"indices\":[0]}"},"finish_reason":"stop"}],"usage":%s}`, counts)
+	}))
+	defer service.Close()
+	generate := func(path string) CampaignCandidate {
+		client, err := model.New(service.URL+path+"/v1/chat/completions", "trial-usage-fixture", "", 5*time.Second)
+		must(t, err)
+		out, err := store.GenerateCampaignCandidate(t.Context(), owner, key(), campaign.ID, CampaignCandidateInput{
+			Expected: campaign.Revision, Wave: "W1", Repository: provider, Mode: "model", Budget: 6000,
+		}, client)
+		must(t, err)
+		if out.State != "ready" || out.Usage == nil {
+			t.Fatalf("expected successful model fixture request: %+v", out)
+		}
+		return out
+	}
+	counted, partial := generate("/full"), generate("/partial")
+	if !counted.Usage.Metered || counted.Usage.PromptTokens != 0 || counted.Usage.CompletionTokens != 12 || partial.Usage.Metered {
+		t.Fatalf("wrong usage availability: %+v / %+v", counted.Usage, partial.Usage)
+	}
+	return counted.ID, partial.ID
 }
 
 func captureEstateFixture(t *testing.T, version string, roots []string, files map[string]string) snapshot.Snapshot {

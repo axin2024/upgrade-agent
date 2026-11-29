@@ -81,6 +81,46 @@ async function inspectMatrix(browser) {
   return { matrix_id: matrix.matrix_id, wave_id: matrix.wave_id, pair_id: failed.pair_id, evidence: latest.evidence_sha256, widths };
 }
 
+async function inspectUsage(browser) {
+  const widths = [];
+  for (const width of [1376, 390]) {
+    const page = await enterCampaign(browser, width);
+    const candidate = await readByID(page, 'candidate', fixture.metered, 'candidates');
+    const usage = page.locator('#campaign-model-usage');
+    await usage.getByText('实时推理', { exact: true }).waitFor();
+    await usage.getByText('模型服务返回的 token', { exact: true }).waitFor();
+    await usage.getByText('0 token', { exact: true }).waitFor();
+    await usage.getByText('12 token', { exact: true }).waitFor();
+    const link = page.locator('#campaign-linked-rehearsal button');
+    assert.equal(await link.count(), 0);
+    const matrix = await readByID(page, 'rehearsal', fixture.matrix.rehearsal_id, 'rehearsals');
+    const pair = matrix.pairs.find(item => item.provider.repository_id === candidate.repository_id
+      && item.provider.snapshot_id === candidate.target_snapshot);
+    const row = page.locator('#campaign-pairs').locator(`[data-pair="${pair.pair_id}"]`);
+    const summary = row.locator('td > details > summary');
+    await useKey(page, link, 'Enter');
+    assert.equal(await summary.evaluate(el => el === document.activeElement), true);
+    await row.getByText(matrix.rehearsal_id, { exact: true }).waitFor();
+    await row.getByText(pair.pair_id, { exact: true }).waitFor();
+    const attempts = await row.locator('td > details > details').evaluateAll(items => items.map(item => ({
+      open: item.open, evidence: item.querySelector('dd:last-child')?.textContent,
+    })));
+    assert.deepEqual(attempts.at(-1), { open: true, evidence: pair.evidence.at(-1).evidence_sha256 },
+      `Latest execution should open at ${width}px: ${JSON.stringify(attempts)}`);
+    await row.getByText(pair.evidence.at(-1).evidence_sha256, { exact: true }).waitFor();
+    await capture(page, 'metered-linked-evidence');
+
+    await readByID(page, 'candidate', fixture.unmetered, 'candidates');
+    await usage.getByText('模型服务未返回 token，用量未知', { exact: true }).waitFor();
+    assert.equal(await usage.getByText(/^[0-9]+ token$/).count(), 0);
+    await capture(page, 'unmetered-usage');
+    widths.push(width);
+    await page.close();
+  }
+  return { widths, rehearsal_id: fixture.matrix.rehearsal_id, matrix_id: fixture.matrix.matrix_id, provider_zero_readback: true,
+    partial_provider_usage_hidden: true };
+}
+
 async function expectAdoption(page, label) {
   await page.locator('#campaign-bundle-state').getByText('已导出', { exact: true }).waitFor();
   await page.locator('#campaign-bundle-state').getByText(label, { exact: true }).waitFor();
@@ -130,7 +170,7 @@ async function main() {
   assert.match(fixture.origin, /^http:\/\/127\.0\.0\.1:\d+$/);
   const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE || undefined });
   try {
-    const stages = { matrix: inspectMatrix, export: exportBundle, adopt: adoptBundle };
+    const stages = { matrix: inspectMatrix, usage: inspectUsage, export: exportBundle, adopt: adoptBundle };
     const result = await stages[fixture.stage](browser);
     if (fixture.stage === 'matrix' && process.env.V3_QA_DIR) {
       const {checkWorkbench} = require(join(process.env.V3_QA_DIR, 'workbench-qa.cjs'));

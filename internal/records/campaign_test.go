@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -171,11 +172,26 @@ func Fetch() (map[string]int, error) {
 	must(t, err)
 	_, err = store.MigrationCampaign(ctx, outsider, campaign.ID)
 	expect(t, err, ErrMissing)
+	closeAfter := time.Now().UTC().Add(24 * time.Hour).Truncate(time.Minute)
+	schedule := CampaignScheduleInput{Expected: campaign.Revision, CloseAfter: closeAfter}
+	_, err = store.ScheduleMigrationCampaign(ctx, verifier, key(), campaign.ID, schedule)
+	expect(t, err, ErrDenied)
+	scheduleKey := key()
+	campaign, err = store.ScheduleMigrationCampaign(ctx, maintainer, scheduleKey, campaign.ID, schedule)
+	must(t, err)
+	replaySchedule, err := store.ScheduleMigrationCampaign(ctx, maintainer, scheduleKey, campaign.ID, schedule)
+	must(t, err)
+	if replaySchedule.Revision != schedule.Expected+1 || campaign.CloseAfter == nil || !campaign.CloseAfter.Equal(closeAfter) {
+		t.Fatalf("compatibility schedule was not applied once: %+v", replaySchedule)
+	}
 	campaign, err = store.FreezeMigrationCampaign(ctx, maintainer, key(), campaign.ID, campaign.Revision)
 	must(t, err)
 	if len(campaign.Waves) != 3 || campaign.Waves[0].Changes[0].Target != bridge.Digest || len(campaign.Waves[1].Changes) != 2 ||
 		campaign.Waves[2].Changes[0].Target != next.Digest || campaign.Choices[2].Available {
 		t.Fatalf("A5 invalid release order or one-cut availability: %+v", campaign.Waves)
+	}
+	if campaign.CloseAfter == nil || !campaign.CloseAfter.Equal(closeAfter) {
+		t.Fatal("freezing the repository combination changed the saved compatibility window")
 	}
 	err = checkLegacyCalls(ctx, store.db, maintainer, campaign)
 	expect(t, err, ErrConflict)
@@ -250,6 +266,22 @@ func Fetch() (map[string]int, error) {
 		reportIDs = append(reportIDs, result.EvidenceRefs...)
 		var priorBundle CampaignBundle
 		for j, change := range wave.Changes {
+			if index == 1 && j == 1 {
+				wanted := []CampaignWaveProgress{{phpClient.ID, "adopted"}, {goClient.ID, "awaiting_adoption"}}
+				if !slices.Equal(campaign.Progress["W2"], wanted) {
+					t.Fatalf("wave progress before the Go consumer adoption: %+v", campaign.Progress)
+				}
+				if browser != nil {
+					closeAfter = closeAfter.Add(24 * time.Hour)
+					browser.run("schedule", map[string]any{"campaign": campaign.ID, "token": browserTokens["maintainer"],
+						"close_after": closeAfter, "php": phpClient.ID, "go": goClient.ID}, nil)
+					campaign, err = store.MigrationCampaign(ctx, verifier, campaign.ID)
+					must(t, err)
+					if campaign.CloseAfter == nil || !campaign.CloseAfter.Equal(closeAfter) {
+						t.Fatalf("browser change did not persist: %v", campaign.CloseAfter)
+					}
+				}
+			}
 			candidate, err := store.GenerateCampaignCandidate(ctx, maintainer, key(), campaign.ID, CampaignCandidateInput{Expected: campaign.Revision,
 				Wave: wave.ID, Repository: change.Repository, Mode: "rule"}, nil)
 			must(t, err)
@@ -273,6 +305,11 @@ func Fetch() (map[string]int, error) {
 				must(t, err)
 				if blocked.State != "drifted" || blocked.Patch != "" || retained.AdoptionRef != priorBundle.AdoptionRef {
 					t.Fatalf("A11 drift/receipt state mismatch: %+v / %+v", blocked, retained)
+				}
+				progress, err := store.MigrationCampaign(ctx, verifier, campaign.ID)
+				must(t, err)
+				if !slices.Equal(progress.Progress["W2"], []CampaignWaveProgress{{phpClient.ID, "adopted"}, {goClient.ID, "baseline_drifted"}}) {
+					t.Fatalf("repository drift must be isolated to the blocking consumer, got %+v", progress.Progress)
 				}
 				updated := goFiles("/v2/quote", "amount_minor")
 				updated["src/client.go"] += "\n// Unrelated commit from the Go owner.\n"
@@ -333,6 +370,16 @@ func Fetch() (map[string]int, error) {
 			_, err = store.AdoptCampaignBundle(ctx, maintainer, key(), campaign.ID, bundle.ID,
 				CampaignAdoptionInput{Expected: campaign.Revision, Ref: strings.Repeat("0", 40), Observed: observed.Digest})
 			expect(t, err, ErrConflict)
+			if wave.ID == "W3" {
+				_, err = store.AdoptCampaignBundle(ctx, maintainer, key(), campaign.ID, bundle.ID,
+					CampaignAdoptionInput{Expected: campaign.Revision, Ref: observed.Commit, Observed: observed.Digest})
+				if !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), "compatibility removal can be adopted from") {
+					t.Fatalf("valid W3 bundle before the compatibility window closes: %v", err)
+				}
+				campaign, err = store.ScheduleMigrationCampaign(ctx, maintainer, key(), campaign.ID,
+					CampaignScheduleInput{Expected: campaign.Revision, CloseAfter: time.Now().UTC().Add(-time.Minute)})
+				must(t, err)
+			}
 			var adopted CampaignBundle
 			if useBrowser {
 				browser.run("adopt", map[string]any{"campaign": campaign.ID, "bundle": bundle.ID, "commit": observed.Commit,

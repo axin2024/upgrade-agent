@@ -85,6 +85,31 @@ async function inspectMatrix(browser) {
   return { matrix_id: matrix.matrix_id, wave_id: matrix.wave_id, pair_id: failed.pair_id, evidence: latest.evidence_sha256, widths };
 }
 
+async function inspectSchedule(browser) {
+  const desktop = await enterCampaign(browser, 1376);
+  const date = new Date(fixture.close_after);
+  const localInput = new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+  await desktop.locator('#campaign-close-after').fill(localInput);
+  const updated = await outcome(desktop, `/${fixture.campaign}/schedule`, () =>
+    useKey(desktop, desktop.getByRole('button', {name: '保存兼容期'}), 'Enter'), 'POST');
+  assert.equal(new Date(updated.close_compatibility_after).getTime(), date.getTime());
+  const phone = await enterCampaign(browser, 390);
+  for (const page of [desktop, phone]) {
+    const wave = id => page.locator(`#campaign-waves [data-wave="${id}"]`);
+    const repo = id => wave('W2').locator(`[data-repository="${id}"]`);
+    await repo(fixture.php).filter({hasText: /已采纳/}).waitFor();
+    const pending = repo(fixture.go).filter({hasText: /待采纳回执/});
+    await pending.waitFor();
+    const blocker = (await pending.textContent()).replace(/ · 待采纳回执$/, '');
+    await wave('W3').getByText(`当前阻塞仓库 ${blocker}`, {exact: true}).waitFor();
+    await wave('W3').getByText('复核所有消费仓已移除旧契约调用', {exact: true}).waitFor();
+    await wave('W3').getByText(/关闭时间不得早于/).waitFor();
+    await page.waitForFunction(expected => document.getElementById('campaign-close-after').value === expected, localInput);
+    await page.locator('#campaign-wave-plan').screenshot({path: join(fixture.evidence, `compatibility-plan-${page.viewportSize().width}.png`)});
+  }
+  return {campaign_rev: updated.campaign_rev, close_after: updated.close_compatibility_after, adopted: fixture.php, blocking: fixture.go};
+}
+
 async function inspectUsage(browser) {
   const widths = [];
   for (const width of [1376, 390]) {
@@ -177,7 +202,7 @@ async function main() {
   assert.match(fixture.origin, /^http:\/\/127\.0\.0\.1:\d+$/);
   const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE || undefined });
   try {
-    const stages = { matrix: inspectMatrix, usage: inspectUsage, export: exportBundle, adopt: adoptBundle };
+    const stages = { matrix: inspectMatrix, schedule: inspectSchedule, usage: inspectUsage, export: exportBundle, adopt: adoptBundle };
     const result = await stages[fixture.stage](browser);
     if (fixture.stage === 'matrix' && process.env.V3_QA_DIR) {
       const {checkWorkbench} = require(join(process.env.V3_QA_DIR, 'workbench-qa.cjs'));

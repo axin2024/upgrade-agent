@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/axin2024/upgrade-agent/internal/impact"
 	"github.com/axin2024/upgrade-agent/internal/planning"
@@ -56,16 +57,18 @@ type CampaignChoice struct {
 type MigrationCampaign struct {
 	ID string `json:"campaign_id"`
 	CampaignInput
-	State            string                `json:"state"`
-	Revision         uint64                `json:"campaign_rev"`
-	Impact           impact.ContractImpact `json:"impact"`
-	Choices          []CampaignChoice      `json:"choices"`
-	Waves            []CampaignWave        `json:"waves"`
-	Policies         map[string]uint64     `json:"policy_revisions"`
-	ActiveWave       int                   `json:"active_wave"`
-	LegacyPlan       string                `json:"legacy_plan,omitempty"`
-	LegacySelections []Selection           `json:"legacy_selections,omitempty"`
-	ImpactRestricted bool                  `json:"impact_restricted,omitempty"`
+	State            string                            `json:"state"`
+	Revision         uint64                            `json:"campaign_rev"`
+	Impact           impact.ContractImpact             `json:"impact"`
+	Choices          []CampaignChoice                  `json:"choices"`
+	Waves            []CampaignWave                    `json:"waves"`
+	Policies         map[string]uint64                 `json:"policy_revisions"`
+	ActiveWave       int                               `json:"active_wave"`
+	LegacyPlan       string                            `json:"legacy_plan,omitempty"`
+	LegacySelections []Selection                       `json:"legacy_selections,omitempty"`
+	ImpactRestricted bool                              `json:"impact_restricted,omitempty"`
+	CloseAfter       *time.Time                        `json:"close_compatibility_after,omitempty"`
+	Progress         map[string][]CampaignWaveProgress `json:"wave_progress,omitempty"`
 }
 
 func campaignRepositoryValid(item CampaignRepository, producer bool) bool {
@@ -114,14 +117,17 @@ func (s *Store) MigrationCampaign(ctx context.Context, i Identity, id string) (M
 	})
 }
 
-func campaignVisible(ctx context.Context, db rowScanner, i Identity, c MigrationCampaign) (MigrationCampaign, error) {
+func campaignVisible(ctx context.Context, db *sql.Tx, i Identity, c MigrationCampaign) (MigrationCampaign, error) {
 	if err := checkCampaignPolicies(ctx, db, i, c); err != nil {
 		if !errors.Is(err, ErrDenied) {
 			return MigrationCampaign{}, err
 		}
 		c.Impact, c.ImpactRestricted = impact.ContractImpact{}, true
+		return c, nil
 	}
-	return c, nil
+	progress, err := campaignWaveProgress(ctx, db, i, c)
+	c.Progress = progress
+	return c, err
 }
 
 func checkCampaignPolicies(ctx context.Context, db rowScanner, i Identity, c MigrationCampaign) error {

@@ -41,6 +41,8 @@ pwsh ./examples/contract-estate/build-fixtures.ps1 -CLI ./upgrade-agent.exe -Out
 | `POST /migration-campaigns` | 新建跨仓活动 |
 | `POST /migration-campaigns/legacy` | 导入原单仓计划 |
 | `POST /migration-campaigns/{id}/freeze` | 固定兼容波次、权限修订和测试输入 |
+| `GET /migration-campaigns/{id}` | 读回指定活动、兼容期和逐仓采纳状态。波次状态根据采纳回执和当前基线计算 |
+| `POST /migration-campaigns/{id}/schedule` | 平台维护者按 `campaign_rev` 设置 `close_compatibility_after`。使用带时区的 RFC 3339 时间，关闭波次到时才能登记采纳 |
 | `POST /migration-campaigns/{id}/rebase` | 用 `repository_id`、`current_snapshot`、`target_snapshot` 重算漂移 |
 | `POST /migration-campaigns/{id}/candidates` | 按仓生成候选 |
 | `POST /migration-campaigns/{id}/candidates/{candidate}/hunks/{hunk}` | 留下独立的逐块审阅决定 |

@@ -69,7 +69,7 @@ function resetCampaignWorkspace() {
   field('campaign-model-usage').replaceChildren();
   field('campaign-review').hidden = true;
   for (const id of ['campaign-impact', 'campaign-hunks', 'campaign-diff', 'campaign-pairs', 'campaign-waves', 'campaign-linked-rehearsal']) field(id).replaceChildren();
-  for (const id of ['estate-register', 'estate-policy', 'estate-import', 'campaign-create', 'campaign-legacy-import', 'campaign-find-candidate', 'campaign-find-rehearsal', 'campaign-find-bundle', 'campaign-rebase', 'campaign-adopt']) field(id).reset();
+  for (const id of ['estate-register', 'estate-policy', 'estate-import', 'campaign-create', 'campaign-schedule', 'campaign-legacy-import', 'campaign-find-candidate', 'campaign-find-rehearsal', 'campaign-find-bundle', 'campaign-rebase', 'campaign-adopt']) field(id).reset();
 }
 
 function makeCampaignCells(...values) {
@@ -146,6 +146,14 @@ function renderCampaign(campaign) {
   field('campaign-detail').hidden = false;
   const wave = activeCampaignWave();
   text('campaign-state', `${campaign.name} · ${campaignLabel(campaign.state)} · 修订 ${campaign.campaign_rev}${wave ? ' · 当前 ' + wave.wave_id : ''}`);
+  const compatibility = ['dual-version', 'expand-contract'].includes(campaign.strategy);
+  const closeAfter = campaign.close_compatibility_after && new Date(campaign.close_compatibility_after);
+  const dateLabel = closeAfter && closeAfter.toLocaleString('zh-CN', {hour12: false, timeZoneName: 'short'});
+  field('campaign-window').hidden = !compatibility;
+  text('campaign-window', closeAfter ? `兼容期最早结束于 ${dateLabel}` : '兼容期未设最早结束时间');
+  field('campaign-schedule').hidden = !compatibility || !can('maintainer') || campaign.state === 'delivered' || campaign.impact_restricted;
+  field('campaign-close-after').value = closeAfter
+    ? new Date(closeAfter.getTime() - closeAfter.getTimezoneOffset() * 60000).toISOString().slice(0, 16) : '';
   field('campaign-freeze').hidden = !can('maintainer') || campaign.state !== 'inventory';
   field('campaign-actions').hidden = campaign.state === 'inventory' || campaign.state === 'legacy';
   const legacy = field('campaign-legacy-details');
@@ -182,7 +190,23 @@ function renderCampaign(campaign) {
       release.append(campaignElement('strong', index === 0 ? '发布兼容契约' : '关闭兼容窗口'));
     }
     conditions.append(campaignElement('span', '登记采纳前须完成补丁审批和矩阵演练'));
-    const step = makeCampaignCells(item.wave_id, release, item.repositories.map(repo => repoLabel(repo.repository_id)).join('、'), conditions);
+    if (compatibility && item.wave_id === 'W3') {
+      conditions.append(campaignElement('span', '复核所有消费仓已移除旧契约调用'));
+      if (closeAfter) conditions.append(campaignElement('span', `关闭时间不得早于 ${dateLabel}`));
+    }
+    const progress = campaign.wave_progress || {};
+    const repositories = campaignElement('div', undefined, 'campaign-wave-notes');
+    const labels = {adopted: '已采纳', awaiting_adoption: '待采纳回执', baseline_drifted: '基线变化，需重新冻结', waiting_for_wave: '等待前置波次'};
+    for (const {repository_id: id} of item.repositories) {
+      const status = progress[item.wave_id]?.find(entry => entry.repository_id === id)?.state;
+      const info = campaignElement('span', repoLabel(id) + (status ? ` · ${labels[status]}` : ''));
+      info.dataset.repository = id;
+      repositories.append(info);
+    }
+    const blockers = (progress[prior?.wave_id] || []).filter(entry => entry.state === 'awaiting_adoption' || entry.state === 'baseline_drifted')
+      .map(entry => repoLabel(entry.repository_id));
+    if (blockers.length) conditions.append(campaignElement('span', '当前阻塞仓库 ' + blockers.join('、')));
+    const step = makeCampaignCells(item.wave_id, release, repositories, conditions);
     step.dataset.wave = item.wave_id;
     step.tabIndex = -1;
     if (index === campaign.active_wave) step.setAttribute('aria-current', 'step');
@@ -585,7 +609,16 @@ handle('campaign-legacy-import', 'submit', async () => {
   const campaign = await api(campaignEndpoint + '/legacy', {name: value('campaign-legacy-name'), plan_id: value('campaign-legacy-plan')});
   await refreshCampaignWorkspace(undefined, campaign.campaign_id);
 });
-handle('campaign-freeze', 'click', async () => renderCampaign(await api(campaignPath() + '/freeze', {campaign_rev: estateCampaign.campaign_rev})));
+async function updateCampaignPlan(action, input) {
+  const path = campaignPath();
+  await api(path + '/' + action, input);
+  const campaign = await api(path);
+  if (value('campaign-list') === campaign.campaign_id) renderCampaign(campaign);
+}
+
+handle('campaign-schedule', 'submit', () => updateCampaignPlan('schedule', {campaign_rev: estateCampaign.campaign_rev,
+  close_compatibility_after: new Date(value('campaign-close-after')).toISOString()}));
+handle('campaign-freeze', 'click', () => updateCampaignPlan('freeze', {campaign_rev: estateCampaign.campaign_rev}));
 handle('campaign-review-repo', 'change', async () => {
   const repo = value('campaign-review-repo');
   const position = reviewPositions.get(reviewPositionKey(repo));
@@ -621,8 +654,8 @@ handle('campaign-export-bundle', 'click', async () => {
     candidate_id: estateCandidate.candidate_id, rehearsal_id: estateRehearsal.rehearsal_id})));
 });
 handle('campaign-rebase', 'submit', async () => {
-  renderCampaign(await api(campaignPath() + '/rebase', {campaign_rev: estateCampaign.campaign_rev,
-    repository_id: estateBundle.repository_id, current_snapshot: estateBundle.current_snapshot, target_snapshot: value('campaign-rebase-target')}));
+  await updateCampaignPlan('rebase', {campaign_rev: estateCampaign.campaign_rev,
+    repository_id: estateBundle.repository_id, current_snapshot: estateBundle.current_snapshot, target_snapshot: value('campaign-rebase-target')});
   renderEstateCandidate(undefined);
   renderEstateRehearsal(undefined);
   renderEstateBundle(undefined);

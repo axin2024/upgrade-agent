@@ -45,6 +45,14 @@ func (a App) campaignRoutes(mux *http.ServeMux) {
 		result, err := a.Store.FreezeMigrationCampaign(r.Context(), i, r.Header.Get("Idempotency-Key"), r.PathValue("campaign"), in.Expected)
 		a.result(w, result, err)
 	}))
+	mux.HandleFunc("POST "+campaignItem+"/schedule", a.auth(func(w http.ResponseWriter, r *http.Request, i records.Identity) {
+		var in records.CampaignScheduleInput
+		if !a.read(w, r, &in, 2<<10) {
+			return
+		}
+		result, err := a.Store.ScheduleMigrationCampaign(r.Context(), i, r.Header.Get("Idempotency-Key"), r.PathValue("campaign"), in)
+		a.result(w, result, err)
+	}))
 	mux.HandleFunc("POST "+campaignItem+"/rebase", a.auth(func(w http.ResponseWriter, r *http.Request, i records.Identity) {
 		var in records.CampaignRebaseInput
 		if !a.read(w, r, &in, 4<<10) {

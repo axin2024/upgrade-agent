@@ -248,6 +248,9 @@ func (s *Store) AdoptCampaignBundle(ctx context.Context, i Identity, key, campai
 		if err := verifyWaveAuthorization(ctx, tx, i, c, out.Wave); err != nil {
 			return CampaignBundle{}, err
 		}
+		if err := checkCompatibilityWindow(ctx, tx, c, out.Wave); err != nil {
+			return CampaignBundle{}, err
+		}
 		rehearsal, err := readRehearsal(ctx, tx, i, campaign, out.Rehearsal)
 		if err != nil || rehearsal.State != "passed" || rehearsal.Matrix != matrixDigest(planMatrix(c, out.Wave)) {
 			return CampaignBundle{}, errWaveIncomplete

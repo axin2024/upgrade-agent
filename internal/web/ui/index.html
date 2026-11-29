@@ -89,6 +89,11 @@
           <div id="campaign-detail" hidden>
             <p id="campaign-state"></p>
             <div id="campaign-legacy-details" hidden></div>
+            <p id="campaign-window" hidden></p>
+            <form id="campaign-schedule" class="inline" hidden>
+              <label>兼容期最早结束时间<input id="campaign-close-after" type="datetime-local" required></label>
+              <button type="submit" class="secondary">保存兼容期</button>
+            </form>
             <button id="campaign-freeze" type="button">冻结版本与波次</button>
             <div class="table-wrap"><table id="campaign-wave-plan"><thead><tr><th>波次</th><th>发布内容</th><th>仓库</th><th>状态与先决条件</th></tr></thead><tbody id="campaign-waves"></tbody></table></div>
             <details><summary>策略对比与调用影响</summary><p id="campaign-impact-summary"></p><div id="campaign-impact"></div></details>

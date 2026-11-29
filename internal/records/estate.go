@@ -42,6 +42,7 @@ type EstateRepository struct {
 	PolicyRevision uint64       `json:"policy_revision"`
 	Revision       uint64       `json:"revision"`
 	Snapshot       string       `json:"snapshot_id,omitempty"`
+	SourceRef      string       `json:"source_ref,omitempty"`
 	State          string       `json:"state"`
 }
 
@@ -67,8 +68,13 @@ type EstateImpactInput struct {
 var estatePackage = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_./-]{0,159}$`)
 var estateVersion = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.+/-]{0,95}$`)
 
-const estateRepositorySelect = `SELECT id,package_name,origin,owner,version_name,policy,policy_revision,revision,COALESCE(snapshot,'')
-	FROM estate_repositories WHERE tenant=? AND workspace=?`
+const estateRepositorySelect = `SELECT r.id,r.package_name,r.origin,r.owner,r.version_name,
+	r.policy,r.policy_revision,r.revision,COALESCE(r.snapshot,''),
+	COALESCE(JSON_UNQUOTE(JSON_EXTRACT(x.payload,'$.commit')),'')
+	FROM estate_repositories r
+	LEFT JOIN estate_snapshots x ON x.tenant=r.tenant AND x.workspace=r.workspace AND x.repository=r.id
+		AND x.digest=r.snapshot AND x.policy_revision=r.policy_revision
+	WHERE r.tenant=? AND r.workspace=?`
 
 type estateScanner interface{ Scan(...any) error }
 
@@ -76,7 +82,7 @@ func scanEstateRepository(row estateScanner) (EstateRepository, error) {
 	var result EstateRepository
 	var policy []byte
 	if err := row.Scan(&result.ID, &result.Package, &result.Origin, &result.Owner, &result.Version,
-		&policy, &result.PolicyRevision, &result.Revision, &result.Snapshot); err != nil {
+		&policy, &result.PolicyRevision, &result.Revision, &result.Snapshot, &result.SourceRef); err != nil {
 		return result, missing(err)
 	}
 	result.State = "pending"
@@ -90,14 +96,14 @@ func estateRepository(ctx context.Context, db rowScanner, i Identity, id string)
 	if !digest.MatchString(id) {
 		return EstateRepository{}, ErrMissing
 	}
-	return scanEstateRepository(db.QueryRowContext(ctx, estateRepositorySelect+" AND id=?", i.Tenant, i.Workspace, id))
+	return scanEstateRepository(db.QueryRowContext(ctx, estateRepositorySelect+" AND r.id=?", i.Tenant, i.Workspace, id))
 }
 
 func (s *Store) EstateRepositories(ctx context.Context, i Identity, after string) ([]EstateRepository, error) {
 	if after != "" && !digest.MatchString(after) {
 		return nil, ErrInvalid
 	}
-	rows, err := s.db.QueryContext(ctx, estateRepositorySelect+" AND id>? ORDER BY id LIMIT 100", i.Tenant, i.Workspace, after)
+	rows, err := s.db.QueryContext(ctx, estateRepositorySelect+" AND r.id>? ORDER BY r.id LIMIT 100", i.Tenant, i.Workspace, after)
 	if err != nil {
 		return nil, err
 	}
@@ -213,6 +219,7 @@ func (s *Store) SetEstatePolicy(ctx context.Context, i Identity, key, id string,
 			return repo, err
 		}
 		repo.Policy, repo.PolicyRevision, repo.Revision, repo.Snapshot, repo.State = policy, repo.PolicyRevision+1, repo.Revision+1, "", "pending"
+		repo.SourceRef = ""
 		return repo, audit(ctx, tx, i, "authorize-estate-repository", id, repo)
 	})
 }
@@ -302,6 +309,7 @@ func saveEstateSnapshot(ctx context.Context, tx *sql.Tx, i Identity, repo Estate
 		return repo, err
 	}
 	repo.Snapshot, repo.Version, repo.Revision, repo.State = source.Digest, version, repo.Revision+1, "indexed"
+	repo.SourceRef = source.Commit
 	return repo, audit(ctx, tx, i, "pin-estate-snapshot", repo.ID, repo)
 }
 

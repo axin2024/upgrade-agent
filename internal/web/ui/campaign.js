@@ -83,8 +83,13 @@ function selectRepository() {
   field('estate-owner-tools').hidden = !repo || !can('maintainer') || repo.owner !== workspace.actor;
   field('estate-catalog').disabled = !repo?.snapshot_id;
   field('estate-catalog-panel').hidden = true;
+  const source = repo?.source_ref;
+  const sourcePair = source?.startsWith('refs/heads/')
+    ? ['快照记录的分支', source.slice('refs/heads/'.length)]
+    : ['快照记录的修订', source || (repo?.snapshot_id ? '采集时未记录' : '待导入')];
   campaignFacts(field('estate-repo-info'), repo ? [
-    ['来源', repo.origin], ['负责人', repo.owner], ['版本', repo.version], ['快照', repo.snapshot_id], ['状态', campaignLabel(repo.state)],
+    ['来源', repo.origin], ['负责人', repo.owner], ['版本', repo.version], ['快照', repo.snapshot_id],
+    sourcePair, ['状态', campaignLabel(repo.state)],
     ['许可索引目录', repo.policy.allowed_paths?.join('、')], ['模型可读目录', repo.policy.model_paths?.join('、')],
     ['许可导出目录', repo.policy.export_paths?.join('、')],
   ] : []);

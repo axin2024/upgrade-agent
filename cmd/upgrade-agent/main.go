@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/axin2024/upgrade-agent/internal/githubapp"
 	"github.com/axin2024/upgrade-agent/internal/model"
 	"github.com/axin2024/upgrade-agent/internal/records"
 	"github.com/axin2024/upgrade-agent/internal/snapshot"
@@ -191,6 +192,27 @@ func serve(ctx context.Context, args []string) error {
 	}
 	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
 	app := web.App{Store: store, Logger: logger}
+	if appID, keyPath := os.Getenv("UPGRADE_GITHUB_APP_ID"), os.Getenv("UPGRADE_GITHUB_APP_KEY_FILE"); appID != "" || keyPath != "" {
+		if !filepath.IsAbs(keyPath) {
+			return errors.New("UPGRADE_GITHUB_APP_KEY_FILE must be an absolute path")
+		}
+		file, err := os.Open(keyPath)
+		if err != nil {
+			return errors.New("unable to open the GitHub App signing key")
+		}
+		key, err := io.ReadAll(io.LimitReader(file, 32<<10))
+		_ = file.Close()
+		if err != nil {
+			return errors.New("unable to read the GitHub App signing key")
+		}
+		platform, err := githubapp.New(appID, key)
+		if err != nil {
+			return err
+		}
+		app.Platform.Connect = func(ctx context.Context, location githubapp.Location) (records.PlatformRepository, error) {
+			return platform.Open(ctx, location)
+		}
+	}
 	workerCtx, stopWorker := context.WithCancel(ctx)
 	defer stopWorker()
 	if binary, image := os.Getenv("UPGRADE_DOCKER"), os.Getenv("UPGRADE_VALIDATION_IMAGE"); binary != "" || image != "" {

@@ -62,3 +62,8 @@ export UPGRADE_VALIDATION_IMAGE="$(docker image inspect --format '{{.Id}}' upgra
 ## 许可
 
 Apache-2.0。第三方依赖见 [THIRD_PARTY.md](THIRD_PARTY.md)。
+## GitHub 草稿 PR 与波次采纳
+
+服务端通过 `UPGRADE_GITHUB_APP_ID` 和 `UPGRADE_GITHUB_APP_KEY_FILE` 启用 GitHub App，密钥文件配置为本机绝对路径。安装只需目标仓库范围，以及 Contents / Pull requests 写权限、Checks / Commit statuses 读权限。连接会检查安装令牌返回的仓库和权限。仓库负责人在「GitHub 仓库授权」填写安装编号、目标分支与必需检查。检查可写为 `check:contract:123`，末位为可选的 GitHub App 编号。状态上下文写为 `status:contract`。参见 [GitHub App 安装令牌](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app)。
+
+审阅补丁并取得矩阵通过记录后，打开交付回执，预览要更新的路径、基线及草稿分支，确认创建草稿。重试会查找同一稳定分支上的 PR。基线变化时先导入新快照，再重新演练并批准对应交付。平台评审与合并在 GitHub 完成。工作台按当前头提交查询检查，目标分支包含合并提交并通过约定内容核验后，负责人可登记采纳。压缩合并保留实际合并 SHA。关闭 PR 或撤销授权会显示为波次阻塞。其他仓库继续通过原来的补丁回执登记。

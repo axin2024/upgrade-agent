@@ -127,19 +127,8 @@ func (s *Store) SubmitCampaignRehearsal(ctx context.Context, i Identity, key, id
 		if c.Runner != in.Runner || c.ContractSet != in.ContractSet {
 			return CampaignRehearsal{}, fmt.Errorf("%w: runner_profile or contract_set differs from frozen campaign", ErrInvalid)
 		}
-		for repoID := range c.Policies {
-			repo, err := estateRepository(ctx, tx, i, repoID)
-			if err != nil {
-				return CampaignRehearsal{}, err
-			}
-			if err := validRunnerRepository(c, repo); err != nil {
-				return CampaignRehearsal{}, err
-			}
-		}
-		if c.Strategy != "one-cut" && in.Wave == "W3" {
-			if err := checkLegacyCalls(ctx, tx, i, c); err != nil {
-				return CampaignRehearsal{}, err
-			}
+		if err := verifyWaveAuthorization(ctx, tx, i, c, in.Wave); err != nil {
+			return CampaignRehearsal{}, err
 		}
 		pairs := planMatrix(c, in.Wave)
 		if !slices.Equal(in.RepoDigests, matrixDigests(pairs)) {

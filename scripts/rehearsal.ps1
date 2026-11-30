@@ -103,7 +103,7 @@ try {
     Use-Schema 'upgrade_rehearsal'
     $null = Invoke-CLI $PreviousCLI @('migrate')
     $schemaBefore = & $mysql @client --database=upgrade_rehearsal --batch --skip-column-names '--execute=SELECT version FROM schema_migrations'
-    $expectedOldSchema = if ($previousVersion -match '^upgrade-agent v1\.1\.0 ') { '4' } elseif ($previousVersion -match '^upgrade-agent v1\.0\.0 ') { '2' } else { '' }
+    $expectedOldSchema = if ($previousVersion -match '^upgrade-agent v3\.') { '5' } elseif ($previousVersion -match '^upgrade-agent v1\.1\.0 ') { '4' } elseif ($previousVersion -match '^upgrade-agent v1\.0\.0 ') { '2' } else { '' }
     if ($LASTEXITCODE -ne 0 -or !$expectedOldSchema -or $schemaBefore -ne $expectedOldSchema) { throw 'Expected the previous release schema' }
     $scenario = @('-workspace', 'pricing', '-actor', 'fixture-reviewer', '-ttl', '1h')
     $maintainer = (Invoke-CLI $PreviousCLI (@('provision', '-tenant', 'rehearsal', '-role', 'maintainer', '-workspace', 'pricing', '-actor', 'fixture-maintainer', '-ttl', '1h')) | ConvertFrom-Json).token
@@ -126,7 +126,7 @@ try {
 
     $null = Invoke-CLI $current @('migrate')
     $schemaAfter = & $mysql @client --database=upgrade_rehearsal --batch --skip-column-names '--execute=SELECT version FROM schema_migrations'
-    if ($LASTEXITCODE -ne 0 -or $schemaAfter -ne '5') { throw 'Expected the migrated schema' }
+    if ($LASTEXITCODE -ne 0 -or $schemaAfter -ne '6') { throw 'Expected the migrated schema' }
     $upgraded = Start-Workspace $current 'upgraded'
     $after = Get-WorkspaceEvidence $upgraded
     if ((ConvertTo-Json $before -Compress) -cne (ConvertTo-Json $after -Compress)) { throw 'Upgrade changed existing workbench evidence' }

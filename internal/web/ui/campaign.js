@@ -2,6 +2,8 @@
 
 let estateRepos = [];
 let estateCampaign, estateCandidate, estateRehearsal, estateBundle;
+let githubBinding, githubDelivery;
+let bindingRequest = 0, deliveryRequest = 0;
 const reviewPositions = new Map();
 let reviewRequest = 0, rehearsalRequest = 0;
 
@@ -59,6 +61,10 @@ function resetCampaignWorkspace() {
   reviewPositions.clear();
   estateRepos = [];
   estateCampaign = estateCandidate = estateRehearsal = estateBundle = undefined;
+  bindingRequest++;
+  deliveryRequest++;
+  githubBinding = githubDelivery = undefined;
+  field('estate-github').hidden = field('campaign-platform').hidden = true;
   field('campaign-workbench').hidden = true;
   field('campaign-open').setAttribute('aria-expanded', 'false');
   field('campaign-detail').hidden = true;
@@ -84,6 +90,7 @@ function makeCampaignCells(...values) {
 
 function selectRepository() {
   const repo = estateRepo(value('estate-repo'));
+  loadGithubBinding(repo).catch(error => notice(error.message, true));
   field('estate-owner-tools').hidden = !repo || !can('maintainer') || repo.owner !== workspace.actor;
   field('estate-catalog').disabled = !repo?.snapshot_id;
   field('estate-catalog-panel').hidden = true;
@@ -102,6 +109,120 @@ function selectRepository() {
     field(id).value = (repo.policy[key] || []).join(', ');
   }
   field('estate-pin-version').value = repo.version;
+}
+
+const githubPath = repo => `${estateEndpoint}/${repo}/github`;
+const platformPath = bundle => `${campaignPath()}/bundles/${bundle.bundle_id}/platform`;
+const githubStates = {
+  active: '已授权', unavailable: '校验失败', revoked: '已撤销', preview: '待确认',
+  awaiting_ci: '等待当前提交的检查', ci_failed: '当前提交检查失败', ci_passed: '当前提交检查通过',
+  closed: 'PR 已关闭', baseline_drifted: '目标分支已变化，请重新演练',
+  head_differs: '当前提交与获批内容不同', merge_unverified: '合并待核验',
+  merge_verified: '合并已核验，待登记', adopted: '已采纳', authorization_required: '需要重新授权',
+  external_uncertain: '响应未确认，可通过原分支重试', platform_conflict: '平台记录与交付不一致',
+  blocked_prior_delivery: '之前波次需要重新核验',
+};
+const githubLabel = state => githubStates[state] || state;
+
+async function loadGithubBinding(repo) {
+  const request = ++bindingRequest;
+  githubBinding = undefined;
+  const panel = field('estate-github');
+  panel.hidden = !repo || new URL(repo.origin).host !== 'github.com';
+  if (panel.hidden) return;
+  campaignFacts(field('estate-github-state'), []);
+  field('estate-github-form').hidden = true;
+  const item = await api(githubPath(repo.repository_id)).catch(error => {
+    if (error.status !== 404) throw error;
+  });
+  if (request !== bindingRequest) return;
+  githubBinding = item;
+  campaignFacts(field('estate-github-state'), [['状态', item ? githubLabel(item.state) : '尚未授权'],
+    ['目标分支', item?.target_branch], ['校验时间', item?.validated_at]]);
+  field('estate-github-install').value = item?.installation_id || '';
+  field('estate-github-base').value = item?.target_branch || 'main';
+  field('estate-github-checks').value = (item?.required_checks || []).map(item =>
+    [item.kind, item.name, item.app_id].filter(Boolean).join(':')).join('\n');
+  field('estate-github-revoke').hidden = !item || item.state === 'revoked';
+  field('estate-github-form').hidden = !can('maintainer') || repo.owner !== workspace.actor;
+}
+
+handle('estate-github-form', 'submit', async () => {
+  const repo = estateRepo(value('estate-repo'));
+  const [owner, name] = new URL(repo.origin).pathname.replace(/\.git$/, '').slice(1).split('/');
+  const required_checks = value('estate-github-checks').split('\n').map(line => line.trim()).filter(Boolean).map(line => {
+    const match = /^(check|status):([^:]+?)(?::(\d+))?$/.exec(line);
+    if (!match) throw new Error('必需检查格式为 check:名称 或 status:名称，可在检查名称后附加应用编号。');
+    const check = {kind: match[1], name: match[2]};
+    if (match[3]) check.app_id = Number(match[3]);
+    return check;
+  });
+  await api(githubPath(repo.repository_id), {owner, name, required_checks, installation_id: Number(value('estate-github-install')),
+    target_branch: value('estate-github-base'), expected_revision: githubBinding?.revision || 0}, undefined, 'PUT');
+  if (value('estate-repo') === repo.repository_id) await loadGithubBinding(repo);
+});
+
+handle('estate-github-revoke', 'click', async () => {
+  const repo = estateRepo(value('estate-repo'));
+  await api(githubPath(repo.repository_id) + '/revoke', {expected_revision: githubBinding.revision});
+  if (value('estate-repo') === repo.repository_id) await loadGithubBinding(repo);
+});
+
+function showGithubDelivery(item) {
+  githubDelivery = item;
+  let link;
+  if (item?.pr_url && /^https:\/\/github\.com\//.test(item.pr_url)) {
+    link = campaignElement('a', `#${item.pr_number}${item.draft ? ' · 草稿' : ''}`);
+    link.href = item.pr_url;
+    link.target = '_blank';
+    link.rel = 'noopener';
+  }
+  const isOwner = can('maintainer') && estateBundle?.owner === workspace.actor;
+  campaignFacts(field('campaign-platform-state'), item ? [['状态', githubLabel(item.state)], ['PR', link],
+    ['目标分支', item.repository.target_branch], ['基线提交', item.base_sha], ['草稿分支', item.branch],
+    ['变更路径', item.changed_paths.join('、')], ['当前头提交', item.head_sha], ['合并提交', item.merge_sha],
+    ['检查', (item.checks || []).map(check => `${check.name} · ${({success:'通过', failed:'失败', pending:'等待'})[check.result] || check.result}`).join('、')],
+    ['最后核验', item.checked_at]] : []);
+  field('campaign-platform-preview').hidden = !isOwner || !!item;
+  field('campaign-platform-draft').hidden = !isOwner || !['preview', 'external_uncertain', 'blocked_prior_delivery'].includes(item?.state) || !!item?.pr_number;
+  field('campaign-platform-sync').hidden = !item || item.state === 'preview';
+  field('campaign-platform-adopt').hidden = !isOwner || item?.state !== 'merge_verified';
+}
+
+async function loadGithubDelivery(bundle) {
+  const request = ++deliveryRequest;
+  githubDelivery = undefined;
+  field('campaign-platform').hidden = true;
+  if (!bundle?.bundle_hash) return;
+  const binding = await api(githubPath(bundle.repository_id)).catch(error => {
+    if (error.status !== 404) throw error;
+  });
+  if (request !== deliveryRequest || !binding) return;
+  field('campaign-adopt').hidden = true;
+  const item = await api(platformPath(bundle)).catch(error => {
+    if (error.status !== 404) throw error;
+  });
+  if (request !== deliveryRequest) return;
+  field('campaign-platform').hidden = false;
+  showGithubDelivery(item);
+  if (!item && binding.state !== 'active') {
+    campaignFacts(field('campaign-platform-state'), [['仓库授权', githubLabel(binding.state)]]);
+    field('campaign-platform-preview').hidden = true;
+  }
+}
+
+for (const action of ['preview', 'draft', 'sync', 'adopt']) {
+  handle('campaign-platform-' + action, 'click', async () => {
+    const bundle = estateBundle;
+    const path = platformPath(bundle);
+    const item = await api(path + '/' + action, action === 'preview' ? undefined :
+      action === 'draft' ? {operation_id: githubDelivery.operation_id} : {});
+    if (estateBundle?.bundle_id !== bundle.bundle_id) return;
+    if (action === 'adopt' && item.state === 'adopted') {
+      await refreshCampaignWorkspace(undefined, estateCampaign.campaign_id);
+      renderEstateBundle(await api(path.slice(0, -'/platform'.length)));
+    } else showGithubDelivery(item);
+  });
 }
 
 async function refreshCampaignWorkspace(preferredRepo, preferredCampaign) {
@@ -199,11 +320,11 @@ function renderCampaign(campaign) {
     const labels = {adopted: '已采纳', awaiting_adoption: '待采纳回执', baseline_drifted: '基线变化，需重新冻结', waiting_for_wave: '等待前置波次'};
     for (const {repository_id: id} of item.repositories) {
       const status = progress[item.wave_id]?.find(entry => entry.repository_id === id)?.state;
-      const info = campaignElement('span', repoLabel(id) + (status ? ` · ${labels[status]}` : ''));
+      const info = campaignElement('span', repoLabel(id) + (status ? ` · ${labels[status] || githubLabel(status)}` : ''));
       info.dataset.repository = id;
       repositories.append(info);
     }
-    const blockers = (progress[prior?.wave_id] || []).filter(entry => entry.state === 'awaiting_adoption' || entry.state === 'baseline_drifted')
+    const blockers = (progress[prior?.wave_id] || []).filter(entry => entry.state !== 'adopted' && entry.state !== 'waiting_for_wave')
       .map(entry => repoLabel(entry.repository_id));
     if (blockers.length) conditions.append(campaignElement('span', '当前阻塞仓库 ' + blockers.join('、')));
     const step = makeCampaignCells(item.wave_id, release, repositories, conditions);
@@ -511,6 +632,7 @@ function renderEstateBundle(bundle) {
   ] : []);
   field('campaign-download').hidden = !bundle?.patch;
   field('campaign-adopt').hidden = bundle?.state !== 'ready' || bundle.owner !== workspace.actor;
+  loadGithubDelivery(bundle).catch(error => notice(error.message, true));
   field('campaign-rebase').hidden = bundle?.state !== 'drifted' || bundle.owner !== workspace.actor || !bundle.current_snapshot;
 }
 

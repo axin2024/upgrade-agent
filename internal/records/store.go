@@ -71,8 +71,8 @@ func (s *Store) Ready(ctx context.Context) error {
 	if err := s.db.QueryRowContext(ctx, "SELECT version,dirty FROM schema_migrations").Scan(&version, &dirty); err != nil {
 		return err
 	}
-	if version != 5 || dirty {
-		return errors.New("workspace schema requires a completed migration to version 5")
+	if version != 6 || dirty {
+		return errors.New("workspace schema requires a completed migration to version 6")
 	}
 	return nil
 }

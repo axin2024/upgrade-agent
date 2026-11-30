@@ -232,6 +232,18 @@ func sourceFile(name string) bool {
 	}
 }
 
+// Includes applies the same path and file-type rules as Capture.
+func (s Snapshot) Includes(name string) bool {
+	return Within(name, s.Roots) && sourceFile(name)
+}
+
+// WithCommit labels already verified content with its observed Git commit.
+func (s Snapshot) WithCommit(commit string) (Snapshot, error) {
+	s.Commit = commit
+	s.Digest = s.fingerprint()
+	return s, s.Verify()
+}
+
 func (s Snapshot) Find(name string) (File, bool) {
 	index, found := slices.BinarySearchFunc(s.Files, name, func(file File, needle string) int { return strings.Compare(file.Path, needle) })
 	if !found {

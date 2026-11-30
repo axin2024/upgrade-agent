@@ -34,6 +34,16 @@
           <h2>仓库与授权</h2>
           <div class="inline"><select id="estate-repo" aria-label="选择仓库"></select><button id="estate-catalog" type="button" class="secondary">查看契约</button></div>
           <dl id="estate-repo-info" class="facts"></dl>
+          <details id="estate-github" hidden><summary>GitHub 仓库授权</summary>
+            <dl id="estate-github-state" class="facts" aria-live="polite"></dl>
+            <form id="estate-github-form" hidden>
+              <div class="fields"><label>安装编号<input id="estate-github-install" type="number" min="1" required></label>
+              <label>目标分支<input id="estate-github-base" value="main" required></label></div>
+              <label>必需检查（每行一个，格式为 check:名称 或 status:名称）<textarea id="estate-github-checks" rows="3" required></textarea></label>
+              <button>保存并验证</button>
+              <button id="estate-github-revoke" type="button" class="secondary" hidden>撤销授权</button>
+            </form>
+          </details>
           <details id="estate-registration"><summary>登记仓库</summary>
             <form id="estate-register">
               <div class="fields"><label>包名<input id="estate-package" required placeholder="commerce/catalog"></label>
@@ -131,6 +141,16 @@
                 <button id="campaign-export-bundle" type="button">导出获批补丁</button>
                 <form id="campaign-find-bundle" class="inline"><input id="campaign-bundle-id" aria-label="交付编号" placeholder="交付编号" required><button class="secondary">查交付回执</button></form>
                 <dl id="campaign-bundle-state" class="facts" aria-live="polite"></dl>
+                <div id="campaign-platform" hidden>
+                  <h4>GitHub 草稿 PR</h4>
+                  <dl id="campaign-platform-state" class="facts" aria-live="polite"></dl>
+                  <div class="fields">
+                    <button id="campaign-platform-preview" type="button" class="secondary" hidden>预览草稿</button>
+                    <button id="campaign-platform-draft" type="button" hidden>确认并创建草稿</button>
+                    <button id="campaign-platform-sync" type="button" class="secondary" hidden>核对当前 CI 与合并</button>
+                    <button id="campaign-platform-adopt" type="button" hidden>登记已核验合并</button>
+                  </div>
+                </div>
                 <form id="campaign-rebase" class="inline" hidden>
                   <input id="campaign-rebase-target" aria-label="重算目标快照摘要" placeholder="已暂存的重算目标 SHA-256" pattern="[a-f0-9]{64}" required>
                   <button>重新核定基线</button>

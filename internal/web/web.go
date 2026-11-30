@@ -24,6 +24,7 @@ var assets embed.FS
 
 type App struct {
 	Store      *records.Store
+	Platform   records.CampaignPlatform
 	Validation validation.Backend
 	Model      *model.Client
 	Logger     *slog.Logger
@@ -53,6 +54,7 @@ func (a App) Handler() http.Handler {
 	mux.Handle("GET /campaign.js", files)
 	a.estateRoutes(mux)
 	a.campaignRoutes(mux)
+	a.platformRoutes(mux)
 	mux.HandleFunc("GET "+root+"/workspace", a.auth(func(w http.ResponseWriter, r *http.Request, i records.Identity) {
 		ws, err := a.Store.Current(r.Context(), i)
 		a.result(w, struct {

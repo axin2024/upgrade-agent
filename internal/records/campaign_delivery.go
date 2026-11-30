@@ -191,6 +191,9 @@ func (s *Store) requireCandidateOwner(ctx context.Context, i Identity, campaign,
 }
 
 func verifyWaveAuthorization(ctx context.Context, tx *sql.Tx, i Identity, c MigrationCampaign, wave string) error {
+	if err := verifyPriorPlatformPolicy(ctx, tx, i, c); err != nil {
+		return err
+	}
 	for repoID := range c.Policies {
 		repo, err := estateRepository(ctx, tx, i, repoID)
 		if err != nil {
@@ -218,100 +221,113 @@ func (s *Store) AdoptCampaignBundle(ctx context.Context, i Identity, key, campai
 		CampaignAdoptionInput
 	}{campaign, id, in}
 	return mutate(ctx, s, i, key, "adopt-campaign-bundle", request, []string{"maintainer"}, func(tx *sql.Tx, _ Workspace) (CampaignBundle, error) {
-		c, err := readCampaign(ctx, tx, i, campaign)
-		if err != nil {
-			return CampaignBundle{}, err
-		}
-		out, err := readCampaignBundle(ctx, tx, i, campaign, id)
-		if err != nil {
-			return out, err
-		}
-		repo, err := estateRepository(ctx, tx, i, out.Repository)
-		if err != nil {
-			return CampaignBundle{}, err
-		}
-		if repo.Owner != i.Actor || repo.PolicyRevision != out.Policy {
-			return CampaignBundle{}, ErrDenied
-		}
-		if out.State == "adopted" && out.AdoptionRef == in.Ref && out.Observed == in.Observed {
-			return out, nil
-		}
-		change, ok := campaignChange(c, out.Wave, out.Repository)
-		if c.Revision != in.Expected || c.ActiveWave >= len(c.Waves) || out.Wave != c.Waves[c.ActiveWave].ID || out.State != "ready" ||
-			!ok || change != out.WaveChange || out.Digest != bundleDigest(out) {
-			return CampaignBundle{}, ErrConflict
-		}
-		if repo.Snapshot != out.Base {
-			out.State, out.Current = "drifted", repo.Snapshot
-			return out, audit(ctx, tx, i, "campaign-baseline-drifted", c.ID, out)
-		}
-		if err := verifyWaveAuthorization(ctx, tx, i, c, out.Wave); err != nil {
-			return CampaignBundle{}, err
-		}
-		if err := checkCompatibilityWindow(ctx, tx, c, out.Wave); err != nil {
-			return CampaignBundle{}, err
-		}
-		rehearsal, err := readRehearsal(ctx, tx, i, campaign, out.Rehearsal)
-		if err != nil || rehearsal.State != "passed" || rehearsal.Matrix != matrixDigest(planMatrix(c, out.Wave)) {
-			return CampaignBundle{}, errWaveIncomplete
-		}
-		item, _, err := readCampaignCandidate(ctx, tx, i, campaign, out.Candidate)
-		if err != nil || item.Revision != out.CandidateRevision {
-			return CampaignBundle{}, errWaveIncomplete
-		}
-		target, err := readEstateSource(ctx, tx, i, repo, out.Target)
-		if err != nil {
-			return CampaignBundle{}, err
-		}
-		observed, err := readEstateSource(ctx, tx, i, repo, in.Observed)
-		if err != nil {
-			return CampaignBundle{}, err
-		}
-		if observed.Commit != in.Ref || !slices.Equal(observed.Roots, target.Roots) || !slices.EqualFunc(observed.Files, target.Files, func(a, b snapshot.File) bool {
-			return a.Path == b.Path && a.SHA256 == b.SHA256
-		}) {
-			return CampaignBundle{}, fmt.Errorf("%w: observed commit or source differs from the rehearsed target", ErrConflict)
-		}
-		var version string
-		err = tx.QueryRowContext(ctx, `SELECT version_name FROM estate_snapshots WHERE tenant=? AND workspace=? AND repository=?
-			AND digest=? AND policy_revision=?`, i.Tenant, i.Workspace, repo.ID, out.Target, out.Policy).Scan(&version)
-		if err != nil {
-			return CampaignBundle{}, missing(err)
-		}
-		_, err = tx.ExecContext(ctx, `UPDATE estate_repositories SET snapshot=?,version_name=?,revision=revision+1 WHERE tenant=? AND workspace=? AND id=?`,
-			out.Target, version, i.Tenant, i.Workspace, repo.ID)
-		if err != nil {
-			return CampaignBundle{}, err
-		}
-		c.Revision++
-		out.State, out.AdoptionRef, out.Observed, out.CampaignRevision = "adopted", in.Ref, in.Observed, c.Revision
-		data, err := json.Marshal(out)
-		if err != nil {
-			return CampaignBundle{}, err
-		}
-		_, err = tx.ExecContext(ctx, `UPDATE campaign_bundles SET adoption_ref=?,payload=? WHERE tenant=? AND workspace=? AND campaign=? AND id=?`,
-			out.AdoptionRef, data, i.Tenant, i.Workspace, campaign, out.ID)
-		if err != nil {
-			return CampaignBundle{}, err
-		}
-		var shipped int
-		err = tx.QueryRowContext(ctx, `SELECT COUNT(DISTINCT repository) FROM campaign_bundles WHERE tenant=? AND workspace=? AND campaign=?
-			AND wave_id=? AND adoption_ref IS NOT NULL`, i.Tenant, i.Workspace, campaign, out.Wave).Scan(&shipped)
-		if err != nil {
-			return CampaignBundle{}, err
-		}
-		c.State = "partial"
-		if shipped == len(c.Waves[c.ActiveWave].Changes) {
-			c.ActiveWave++
-			if c.ActiveWave == len(c.Waves) {
-				c.State = "delivered"
-			}
-		}
-		return out, saveCampaign(ctx, tx, i, c, "adopt-campaign-bundle", map[string]any{"bundle_id": id, "bundle_hash": out.Digest,
-			"adoption_ref": in.Ref, "observed_snapshot": in.Observed, "revision": c.Revision, "state": c.State, "active_wave": c.ActiveWave})
+		return adoptCampaignBundleTx(ctx, tx, i, campaign, id, in, false)
 	}, func(tx *sql.Tx, prior CampaignBundle) error {
 		return checkBundleOwner(ctx, tx, i, prior)
 	})
+}
+
+func adoptCampaignBundleTx(ctx context.Context, tx *sql.Tx, i Identity, campaign, id string, in CampaignAdoptionInput, platformVerified bool) (CampaignBundle, error) {
+	c, err := readCampaign(ctx, tx, i, campaign)
+	if err != nil {
+		return CampaignBundle{}, err
+	}
+	out, err := readCampaignBundle(ctx, tx, i, campaign, id)
+	if err != nil {
+		return out, err
+	}
+	repo, err := estateRepository(ctx, tx, i, out.Repository)
+	if err != nil {
+		return CampaignBundle{}, err
+	}
+	if repo.Owner != i.Actor || repo.PolicyRevision != out.Policy {
+		return CampaignBundle{}, ErrDenied
+	}
+	if out.State == "adopted" && out.AdoptionRef == in.Ref && out.Observed == in.Observed {
+		return out, nil
+	}
+	if !platformVerified {
+		_, err := readPlatformBinding(ctx, tx, i, out.Repository)
+		if err == nil {
+			return CampaignBundle{}, fmt.Errorf("%w: verify this repository through its GitHub binding", ErrConflict)
+		}
+		if err != ErrMissing {
+			return CampaignBundle{}, err
+		}
+	}
+	change, ok := campaignChange(c, out.Wave, out.Repository)
+	if c.Revision != in.Expected || c.ActiveWave >= len(c.Waves) || out.Wave != c.Waves[c.ActiveWave].ID || out.State != "ready" ||
+		!ok || change != out.WaveChange || out.Digest != bundleDigest(out) {
+		return CampaignBundle{}, ErrConflict
+	}
+	if repo.Snapshot != out.Base {
+		out.State, out.Current = "drifted", repo.Snapshot
+		return out, audit(ctx, tx, i, "campaign-baseline-drifted", c.ID, out)
+	}
+	if err := verifyWaveAuthorization(ctx, tx, i, c, out.Wave); err != nil {
+		return CampaignBundle{}, err
+	}
+	if err := checkCompatibilityWindow(ctx, tx, c, out.Wave); err != nil {
+		return CampaignBundle{}, err
+	}
+	rehearsal, err := readRehearsal(ctx, tx, i, campaign, out.Rehearsal)
+	if err != nil || rehearsal.State != "passed" || rehearsal.Matrix != matrixDigest(planMatrix(c, out.Wave)) {
+		return CampaignBundle{}, errWaveIncomplete
+	}
+	item, _, err := readCampaignCandidate(ctx, tx, i, campaign, out.Candidate)
+	if err != nil || item.Revision != out.CandidateRevision {
+		return CampaignBundle{}, errWaveIncomplete
+	}
+	target, err := readEstateSource(ctx, tx, i, repo, out.Target)
+	if err != nil {
+		return CampaignBundle{}, err
+	}
+	observed, err := readEstateSource(ctx, tx, i, repo, in.Observed)
+	if err != nil {
+		return CampaignBundle{}, err
+	}
+	if observed.Commit != in.Ref || !slices.Equal(observed.Roots, target.Roots) || !slices.EqualFunc(observed.Files, target.Files, func(a, b snapshot.File) bool {
+		return a.Path == b.Path && a.SHA256 == b.SHA256
+	}) {
+		return CampaignBundle{}, fmt.Errorf("%w: observed commit or source differs from the rehearsed target", ErrConflict)
+	}
+	var version string
+	err = tx.QueryRowContext(ctx, `SELECT version_name FROM estate_snapshots WHERE tenant=? AND workspace=? AND repository=?
+			AND digest=? AND policy_revision=?`, i.Tenant, i.Workspace, repo.ID, out.Target, out.Policy).Scan(&version)
+	if err != nil {
+		return CampaignBundle{}, missing(err)
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE estate_repositories SET snapshot=?,version_name=?,revision=revision+1 WHERE tenant=? AND workspace=? AND id=?`,
+		out.Target, version, i.Tenant, i.Workspace, repo.ID)
+	if err != nil {
+		return CampaignBundle{}, err
+	}
+	c.Revision++
+	out.State, out.AdoptionRef, out.Observed, out.CampaignRevision = "adopted", in.Ref, in.Observed, c.Revision
+	data, err := json.Marshal(out)
+	if err != nil {
+		return CampaignBundle{}, err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE campaign_bundles SET adoption_ref=?,payload=? WHERE tenant=? AND workspace=? AND campaign=? AND id=?`,
+		out.AdoptionRef, data, i.Tenant, i.Workspace, campaign, out.ID)
+	if err != nil {
+		return CampaignBundle{}, err
+	}
+	var shipped int
+	err = tx.QueryRowContext(ctx, `SELECT COUNT(DISTINCT repository) FROM campaign_bundles WHERE tenant=? AND workspace=? AND campaign=?
+			AND wave_id=? AND adoption_ref IS NOT NULL`, i.Tenant, i.Workspace, campaign, out.Wave).Scan(&shipped)
+	if err != nil {
+		return CampaignBundle{}, err
+	}
+	c.State = "partial"
+	if shipped == len(c.Waves[c.ActiveWave].Changes) {
+		c.ActiveWave++
+		if c.ActiveWave == len(c.Waves) {
+			c.State = "delivered"
+		}
+	}
+	return out, saveCampaign(ctx, tx, i, c, "adopt-campaign-bundle", map[string]any{"bundle_id": id, "bundle_hash": out.Digest,
+		"adoption_ref": in.Ref, "observed_snapshot": in.Observed, "revision": c.Revision, "state": c.State, "active_wave": c.ActiveWave})
 }
 
 func (s *Store) VerifyCampaignOwner(ctx context.Context, i Identity, repository string) error {

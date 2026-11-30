@@ -2,6 +2,7 @@ package records
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,12 +17,21 @@ import (
 	"testing"
 	"time"
 
+	"github.com/axin2024/upgrade-agent/internal/githubapp"
 	"github.com/axin2024/upgrade-agent/internal/model"
 	"github.com/axin2024/upgrade-agent/internal/snapshot"
 	"github.com/axin2024/upgrade-agent/internal/validation"
 )
 
 func TestMigrationCampaign(t *testing.T) {
+	testMigrationCampaign(t, false)
+}
+
+func TestPlatformMigrationCampaign(t *testing.T) {
+	testMigrationCampaign(t, true)
+}
+
+func testMigrationCampaign(t *testing.T, platformMode bool) {
 	dsn := os.Getenv("UPGRADE_TEST_ESTATE_DSN")
 	php := os.Getenv("UPGRADE_TEST_PHP")
 	if dsn == "" || php == "" {
@@ -43,9 +53,13 @@ func TestMigrationCampaign(t *testing.T) {
 		must(t, err)
 		return value
 	}
-	maintainer := identity("test-estate", "platform-owner", "maintainer")
-	reviewer := identity("test-estate", "patch-reviewer", "reviewer")
-	verifier := identity("test-estate", "test-verifier", "verifier")
+	tenant := "test-estate"
+	if platformMode {
+		tenant = "test-platform"
+	}
+	maintainer := identity(tenant, "platform-owner", "maintainer")
+	reviewer := identity(tenant, "patch-reviewer", "reviewer")
+	verifier := identity(tenant, "test-verifier", "verifier")
 	outsider := identity("outside-test-estate", "platform-owner", "admin")
 	runner := "isolated-local"
 	const previous = `<?php
@@ -114,8 +128,20 @@ func Fetch() (map[string]int, error) {
 	}
 	var req int
 	key := func() string { req++; return fmt.Sprintf("estate-acceptance-%d", req) }
+	remotes := map[string]*platformFixture{}
+	platform := CampaignPlatform{Store: store, Connect: func(_ context.Context, location githubapp.Location) (PlatformRepository, error) {
+		remote := remotes[location.Name]
+		if remote == nil || remote.denied {
+			return nil, githubapp.ErrDenied
+		}
+		return remote, nil
+	}}
 	register := func(origin, version string, roots []string) EstateRepository {
-		repo, err := store.RegisterEstateRepository(ctx, maintainer, key(), EstateRegistration{Package: "example/quotes", Origin: "https://example.test/" + origin, Version: version})
+		repositoryURL := "https://example.test/" + origin
+		if platformMode {
+			repositoryURL = "https://github.com/prd-fixture/" + origin
+		}
+		repo, err := store.RegisterEstateRepository(ctx, maintainer, key(), EstateRegistration{Package: "example/quotes", Origin: repositoryURL, Version: version})
 		must(t, err)
 		if repo.State != "pending" || repo.Snapshot != "" {
 			t.Fatalf("unapproved repository: %+v", repo)
@@ -129,6 +155,11 @@ func Fetch() (map[string]int, error) {
 	}
 	pin := func(repo EstateRepository, version string, files map[string]string, stage bool) (EstateRepository, snapshot.Snapshot) {
 		source := captureEstateFixture(t, version, repo.Policy.Index, files)
+		if platformMode {
+			var err error
+			source, err = source.WithCommit(source.Digest[:40])
+			must(t, err)
+		}
 		out, err := store.PinEstateSnapshot(ctx, maintainer, key(), repo.ID, EstateSnapshotInput{Expected: repo.Revision, Version: version, Snapshot: source, Stage: stage})
 		must(t, err)
 		return out, source
@@ -146,6 +177,29 @@ func Fetch() (map[string]int, error) {
 	_, phpNew := pin(phpClient, "2.0.0", phpFiles("/v2/quote", "amount_minor", "current"), true)
 	goClient, goOld := pin(goClient, "3.0.0", goFiles("/v1/quote", "minor"), false)
 	_, goNew := pin(goClient, "3.1.0", goFiles("/v2/quote", "amount_minor"), true)
+	bindings := map[string]PlatformBinding{}
+	if platformMode {
+		for _, item := range []struct {
+			name string
+			repo EstateRepository
+			old  snapshot.Snapshot
+		}{
+			{"provider", provider, old}, {"php-consumer", phpClient, phpOld}, {"go-consumer", goClient, goOld},
+		} {
+			remote := newPlatformFixture(item.old)
+			remotes[item.name] = remote
+			input := PlatformBindingInput{Location: githubapp.Location{Owner: "prd-fixture", Name: item.name, Installation: 1, Base: "main"},
+				Required: []githubapp.CheckRequirement{{Kind: "check", Name: "contract", AppID: 7}}}
+			_, err := platform.Bind(ctx, reviewer, key(), item.repo.ID, input)
+			expect(t, err, ErrDenied)
+			binding, err := platform.Bind(ctx, maintainer, key(), item.repo.ID, input)
+			must(t, err)
+			if binding.State != "active" || binding.Validated.IsZero() {
+				t.Fatalf("binding: %+v", binding)
+			}
+			bindings[item.repo.ID] = binding
+		}
+	}
 	listed, err := store.EstateRepositories(ctx, verifier, "")
 	must(t, err)
 	if len(listed) != 3 {
@@ -298,7 +352,25 @@ func Fetch() (map[string]int, error) {
 				drift["src/client.go"] += "\n// Unrelated commit from the Go owner.\n"
 				freshGo, err := estateRepository(ctx, store.db, maintainer, goClient.ID)
 				must(t, err)
-				freshGo, _ = pin(freshGo, "3.0.1", drift, false)
+				if platformMode {
+					stale, err := store.ExportCampaignBundle(ctx, maintainer, key(), campaign.ID, export)
+					must(t, err)
+					plan, err := platform.Preview(ctx, maintainer, campaign.ID, stale.ID)
+					must(t, err)
+					remote := remotes["go-consumer"]
+					remote.tip = strings.Repeat("8", 40)
+					blocked, err := platform.Draft(ctx, maintainer, campaign.ID, stale.ID, plan.Operation)
+					must(t, err)
+					if blocked.State != "baseline_drifted" || remote.branchWrites != 0 || remotes["php-consumer"].pullWrites != 1 {
+						t.Fatalf("UPG-04 remote drift: %+v", blocked)
+					}
+				}
+				freshGo, driftSource := pin(freshGo, "3.0.1", drift, false)
+				if platformMode {
+					remote := remotes["go-consumer"]
+					remote.tip = driftSource.Commit
+					remote.contents[driftSource.Commit] = driftSource
+				}
 				blocked, err := store.ExportCampaignBundle(ctx, maintainer, key(), campaign.ID, export)
 				must(t, err)
 				retained, err := store.CampaignBundle(ctx, maintainer, campaign.ID, priorBundle.ID)
@@ -341,7 +413,7 @@ func Fetch() (map[string]int, error) {
 				}
 				export.Rehearsal = result.ID
 			}
-			useBrowser := browser != nil && index == 0 && j == 0
+			useBrowser := browser != nil && !platformMode && index == 0 && j == 0
 			var bundle CampaignBundle
 			if useBrowser {
 				browser.run("export", map[string]any{"campaign": campaign.ID, "candidate": candidate.ID, "rehearsal": result.ID,
@@ -381,7 +453,65 @@ func Fetch() (map[string]int, error) {
 				must(t, err)
 			}
 			var adopted CampaignBundle
-			if useBrowser {
+			if platformMode {
+				if wave.ID == "W3" {
+					t.Fatal("revoked W2 should leave W3 unstarted")
+				}
+				remote := remotes[bindings[repo.ID].Name]
+				plan, err := platform.Preview(ctx, maintainer, campaign.ID, bundle.ID)
+				must(t, err)
+				if plan.Base != oldSource.Commit || plan.Location.Base != "main" || len(plan.ChangedPaths) == 0 {
+					t.Fatalf("UPG-01 preview: %+v", plan)
+				}
+				_, err = platform.Draft(ctx, maintainer, campaign.ID, bundle.ID, strings.Repeat("0", 64))
+				expect(t, err, ErrConflict)
+				remote.dropDraftResponse = true
+				first, err := platform.Draft(ctx, maintainer, campaign.ID, bundle.ID, plan.Operation)
+				must(t, err)
+				if first.State != "external_uncertain" || remote.pullWrites != 1 {
+					t.Fatalf("UPG-01 lost response: %+v", first)
+				}
+				draft, err := platform.Draft(ctx, maintainer, campaign.ID, bundle.ID, plan.Operation)
+				must(t, err)
+				if draft.Number != 1 || !draft.Draft || draft.Head != remote.pull.Head.SHA || remote.pullWrites != 1 || remote.branchWrites != 1 {
+					t.Fatalf("UPG-01 draft retry: %+v", draft)
+				}
+				if browser != nil && index == 0 {
+					browser.run("platform", map[string]any{"campaign": campaign.ID, "bundle": bundle.ID,
+						"repository": repo.ID, "head": draft.Head, "branch": draft.Branch, "token": browserTokens["maintainer"]}, nil)
+				}
+				remote.checks[draft.Head] = "failed"
+				sync, err := platform.Sync(ctx, reviewer, campaign.ID, bundle.ID, false)
+				must(t, err)
+				if sync.State != "ci_failed" {
+					t.Fatalf("UPG-02 failed check: %+v", sync)
+				}
+				remote.checks[draft.Head] = "success"
+				remote.pushNewHead()
+				sync, err = platform.Sync(ctx, reviewer, campaign.ID, bundle.ID, false)
+				must(t, err)
+				if sync.State != "awaiting_ci" || sync.Head == draft.Head || sync.Checks[0].Head != sync.Head {
+					t.Fatalf("UPG-02 old check: %+v", sync)
+				}
+				remote.checks[sync.Head] = "success"
+				remote.close()
+				sync, err = platform.Sync(ctx, maintainer, campaign.ID, bundle.ID, true)
+				must(t, err)
+				if sync.State != "closed" {
+					t.Fatalf("UPG-05 closed PR: %+v", sync)
+				}
+				remote.squash()
+				_, err = store.AdoptCampaignBundle(ctx, maintainer, key(), campaign.ID, bundle.ID,
+					CampaignAdoptionInput{Expected: campaign.Revision, Ref: observed.Commit, Observed: observed.Digest})
+				expect(t, err, ErrConflict)
+				sync, err = platform.Sync(ctx, maintainer, campaign.ID, bundle.ID, true)
+				must(t, err)
+				if sync.State != "adopted" || sync.Merge != remote.tip || sync.Merge == sync.Head {
+					t.Fatalf("UPG-03 adoption: %+v", sync)
+				}
+				adopted, err = store.CampaignBundle(ctx, maintainer, campaign.ID, bundle.ID)
+				must(t, err)
+			} else if useBrowser {
 				browser.run("adopt", map[string]any{"campaign": campaign.ID, "bundle": bundle.ID, "commit": observed.Commit,
 					"snapshot": observed.Digest, "token": browserTokens["maintainer"]}, &adopted)
 			} else {
@@ -401,6 +531,24 @@ func Fetch() (map[string]int, error) {
 			if proof.Evidence == "" || proof.Provider != pair.Provider.Snapshot || proof.Consumer != pair.Consumer.Snapshot || proof.ExitCode != 0 {
 				t.Fatalf("unbound matrix evidence: %+v", pair)
 			}
+		}
+		if platformMode && index == 1 {
+			repo := goClient
+			binding, err := platform.Revoke(ctx, maintainer, key(), repo.ID, bindings[repo.ID].Revision)
+			must(t, err)
+			if binding.State != "revoked" {
+				t.Fatalf("UPG-05 revoke: %+v", binding)
+			}
+			blocked, err := platform.Delivery(ctx, reviewer, campaign.ID, priorBundle.ID)
+			must(t, err)
+			_, gate := transaction(ctx, store, func(tx *sql.Tx) (bool, error) {
+				return false, verifyWaveAuthorization(ctx, tx, maintainer, campaign, "W3")
+			})
+			if blocked.State != "authorization_required" || !errors.Is(gate, ErrConflict) {
+				t.Fatalf("UPG-05 revoked prior delivery: %+v", blocked)
+			}
+			t.Log("UPG-01–05: three scoped drafts, lost response replay, exact-head checks, verified squash, isolated drift/rebase, closed and revoked wave gate")
+			return
 		}
 	}
 	if campaign.State != "delivered" || len(reportIDs) != 14 {

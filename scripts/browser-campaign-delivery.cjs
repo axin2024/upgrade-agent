@@ -198,11 +198,33 @@ async function adoptBundle(browser) {
   return readback;
 }
 
+async function inspectPlatform(browser) {
+  for (const width of [1376, 390]) {
+    const page = await enterCampaign(browser, width);
+    await page.locator('#estate-repo').selectOption(fixture.repository);
+    const binding = page.locator('#estate-github');
+    await binding.locator('summary').click();
+    await binding.getByText('已授权', {exact: true}).waitFor();
+    await binding.getByText('main', {exact: true}).waitFor();
+    await readByID(page, 'bundle', fixture.bundle, 'bundles');
+    const platform = page.locator('#campaign-platform');
+    await platform.getByText('等待当前提交的检查', {exact: true}).waitFor();
+    assert.equal(await platform.getByRole('link', {name: '#1 · 草稿'}).getAttribute('href'), 'https://github.com/prd-fixture/provider/pull/1');
+    await platform.getByText(fixture.head, {exact: true}).waitFor();
+    await platform.getByText(fixture.branch, {exact: true}).waitFor();
+    assert.equal(await page.locator('#campaign-adopt').isVisible(), false);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await capture(page, 'platform-draft');
+    await page.close();
+  }
+  return {widths:[1376,390], binding:'active', draft:1, head:fixture.head};
+}
+
 async function main() {
   assert.match(fixture.origin, /^http:\/\/127\.0\.0\.1:\d+$/);
   const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE || undefined });
   try {
-    const stages = { matrix: inspectMatrix, schedule: inspectSchedule, usage: inspectUsage, export: exportBundle, adopt: adoptBundle };
+    const stages = { matrix: inspectMatrix, schedule: inspectSchedule, usage: inspectUsage, export: exportBundle, adopt: adoptBundle, platform: inspectPlatform };
     const result = await stages[fixture.stage](browser);
     if (fixture.stage === 'matrix' && process.env.V3_QA_DIR) {
       const {checkWorkbench} = require(join(process.env.V3_QA_DIR, 'workbench-qa.cjs'));
@@ -219,4 +241,4 @@ async function main() {
   }
 }
 
-main().catch(error => { console.error(error); process.exitCode = 1; });
+main().catch(error => { console.error(String(error.stack || error).replaceAll(fixture.token, '[REDACTED]')); process.exitCode = 1; });

@@ -3,6 +3,7 @@ package records
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"time"
 )
@@ -70,12 +71,22 @@ func campaignWaveProgress(ctx context.Context, db *sql.Tx, i Identity, c Migrati
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	platform, err := campaignPlatformProgress(ctx, db, i, c)
+	if err != nil {
+		return nil, err
+	}
 	out := make(map[string][]CampaignWaveProgress, len(c.Waves))
 	for index, wave := range c.Waves {
 		for _, change := range wave.Changes {
 			state := "awaiting_adoption"
+			key := [2]string{wave.ID, change.Repository}
 			switch {
-			case adopted[[2]string{wave.ID, change.Repository}]:
+			case platform[key] != "":
+				state = platform[key]
+			case adopted[key]:
 				state = "adopted"
 			case index > c.ActiveWave:
 				state = "waiting_for_wave"
@@ -92,6 +103,47 @@ func campaignWaveProgress(ctx context.Context, db *sql.Tx, i Identity, c Migrati
 		}
 	}
 	return out, nil
+}
+
+func campaignPlatformProgress(ctx context.Context, db *sql.Tx, i Identity, c MigrationCampaign) (map[[2]string]string, error) {
+	rows, err := db.QueryContext(ctx, `SELECT d.payload, a.payload, b.adoption_ref, JSON_UNQUOTE(JSON_EXTRACT(b.payload,'$.base_snapshot')),
+		JSON_UNQUOTE(JSON_EXTRACT(b.payload,'$.target_snapshot')) FROM campaign_platform_deliveries d
+		JOIN campaign_bundles b ON (b.tenant,b.workspace,b.campaign,b.id)=(d.tenant,d.workspace,d.campaign,d.bundle)
+		JOIN campaign_platform_bindings a ON (a.tenant,a.workspace,a.repository)=(b.tenant,b.workspace,b.repository)
+		WHERE d.tenant=? AND d.workspace=? AND d.campaign=?
+		ORDER BY (b.adoption_ref IS NULL), JSON_UNQUOTE(JSON_EXTRACT(d.payload,'$.checked_at')) DESC`,
+		i.Tenant, i.Workspace, c.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[[2]string]string{}
+	for rows.Next() {
+		var deliveryRaw, bindingRaw []byte
+		var adopted sql.NullString
+		var base, target string
+		var d PlatformDelivery
+		var b PlatformBinding
+		if err := rows.Scan(&deliveryRaw, &bindingRaw, &adopted, &base, &target); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(deliveryRaw, &d); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(bindingRaw, &b); err != nil {
+			return nil, err
+		}
+		key := [2]string{d.Wave, d.Repository}
+		change, ok := campaignChange(c, d.Wave, d.Repository)
+		if out[key] != "" || !ok || (!adopted.Valid && (change.Base != base || change.Target != target)) {
+			continue
+		}
+		out[key] = d.State
+		if b.State != "active" || b.Revision != d.BindingRevision {
+			out[key] = "authorization_required"
+		}
+	}
+	return out, rows.Err()
 }
 
 func checkCompatibilityWindow(ctx context.Context, tx *sql.Tx, c MigrationCampaign, wave string) error {

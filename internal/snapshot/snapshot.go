@@ -225,7 +225,7 @@ func sourceFile(name string) bool {
 		return true
 	}
 	switch path.Ext(name) {
-	case ".php", ".go", ".json", ".lock", ".md", ".xml", ".yml", ".yaml", ".txt":
+	case ".php", ".go", ".sql", ".json", ".lock", ".md", ".xml", ".yml", ".yaml", ".txt":
 		return true
 	default:
 		return false

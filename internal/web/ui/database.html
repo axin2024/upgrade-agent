@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>数据库契约 · Upgrade Agent</title><link rel="stylesheet" href="/app.css"><script defer src="/database.js"></script></head>
+<body><header class="topbar"><a class="brand" href="/">Upgrade Agent</a><a class="brand" href="/">依赖升级工作台</a></header><main>
+<h1>数据库契约迁移</h1><form class="card" id="login"><label>工作区凭据<input type="password" name="token" autocomplete="off" required></label><button>连接工作区</button></form><p id="notice" role="status" class="notice">连接工作区后选择迁移方案。</p>
+<div id="workspace" hidden><section class="card"><label>迁移方案<select id="plans"></select></label><button type="button" id="refresh">刷新方案</button>
+<details><summary>创建字段迁移</summary><form id="create"><label>名称<input name="name" required></label><label>旧字段<input name="old" required></label><label>新字段<input name="next" required></label>
+<label>迁移文件所属仓库<select id="producer" required></select></label><label>已授权 SQL 文件路径<input name="file" placeholder="src/expand.sql" required></label>
+<label>消费者仓库（可多选）<select id="repos" multiple required></select></label><label>只读元数据 JSON（capture-db 导出）<input type="file" name="metadata" accept=".json" required></label>
+<label>脱敏行 JSON（key、value 数组）<input type="file" name="rows" accept=".json" required></label><label>兼容观测时长（秒）<input name="seconds" type="number" min="1" max="2592000" value="86400" required></label><button>创建并盘点</button></form></details></section>
+<div id="detail" hidden><section class="card"><h2 id="title"></h2><p id="baseline"></p><p id="columns"></p><h3>消费者及切读证据</h3><ul id="consumers"></ul>
+<form id="observe"><label>消费者<select name="repo"></select></label><label>当前 Git 提交<input name="commit"></label><label>读取方式<select name="mode"><option value="old">旧字段</option><option value="new">新字段</option></select></label><label>运行记录或动态引用认领依据<input name="evidence" required></label><button name="action" value="claim">认领动态引用</button><button name="action" value="observe">登记读取观测</button></form></section>
+<section class="card"><h2>迁移包与隔离演练</h2><ol id="packages"></ol><button id="prepare">在隔离副本准备已批阶段</button>
+<form id="write"><label>客户端<select name="client"><option value="old">旧客户端</option><option value="new">新客户端</option></select></label><label>记录主键<input name="key" type="number" min="1" required></label><label>写入值<input name="value" maxlength="255" required></label><button>写入并用另一端回读</button></form><p id="readback"></p>
+<form id="batch"><label>单批上限<input type="number" name="size" min="1" max="500" value="20" required></label><button>执行下一批</button></form><p id="progress"></p><ol id="batches"></ol></section>
+<section class="card"><h2>差异审核</h2><button id="compare">重新核对差异</button><ul id="diffs"></ul><p id="comparison"></p>
+<form id="assign"><label>差异主键<input name="key" type="number" min="1" required></label><label>负责人凭据名称<input name="owner" required></label><button>分配修正责任</button></form>
+<form id="rebase"><label>新基线依据<input name="reason" required></label><button>重新验证水位并更换基线</button></form></section>
+<section class="card"><h2>交付与恢复</h2><p id="cleanup"></p><p id="recovery"></p><button id="backup">导出原始脱敏备份</button></section></div></div></main></body></html>

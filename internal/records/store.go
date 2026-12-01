@@ -36,7 +36,10 @@ var (
 	digest      = regexp.MustCompile(`^[a-f0-9]{64}$`)
 )
 
-type Store struct{ db *sql.DB }
+type Store struct {
+	db       *sql.DB
+	ddlSlots chan struct{}
+}
 
 func Open(ctx context.Context, dsn string) (*Store, error) {
 	cfg, err := mysql.ParseDSN(dsn)
@@ -60,7 +63,7 @@ func Open(ctx context.Context, dsn string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	return &Store{db: db}, nil
+	return &Store{db: db, ddlSlots: make(chan struct{}, 2)}, nil
 }
 
 func (s *Store) Close() error { return s.db.Close() }
@@ -71,8 +74,8 @@ func (s *Store) Ready(ctx context.Context) error {
 	if err := s.db.QueryRowContext(ctx, "SELECT version,dirty FROM schema_migrations").Scan(&version, &dirty); err != nil {
 		return err
 	}
-	if version != 6 || dirty {
-		return errors.New("workspace schema requires a completed migration to version 6")
+	if version != 7 || dirty {
+		return errors.New("workspace schema requires a completed migration to version 7")
 	}
 	return nil
 }

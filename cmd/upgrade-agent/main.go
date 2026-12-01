@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -53,6 +54,26 @@ func run(ctx context.Context, args []string) error {
 		return nil
 	case "capture":
 		return capture(args[1:])
+	case "capture-db":
+		flags := flag.NewFlagSet("capture-db", flag.ContinueOnError)
+		table := flags.String("table", "", "table to inspect in the metadata connection's default schema")
+		if err := flags.Parse(args[1:]); err != nil {
+			return err
+		}
+		dsn := os.Getenv("UPGRADE_METADATA_READ_DSN")
+		if dsn == "" || flags.NArg() != 0 {
+			return errors.New("set UPGRADE_METADATA_READ_DSN and pass -table")
+		}
+		db, err := sql.Open("mysql", dsn)
+		if err != nil {
+			return errors.New("invalid metadata connection")
+		}
+		defer db.Close()
+		out, err := records.CaptureDatabaseMetadata(ctx, db, *table)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(out)
 	case "request":
 		return request(ctx, args[1:])
 	case "migrate":
@@ -80,6 +101,7 @@ func usage() {
 	fmt.Println(`Upgrade Agent
   capture    Capture local allow-listed PHP and Composer files without writing to the repository.
   migrate    Apply the embedded MySQL migrations.
+  capture-db Read column and index metadata in a read-only transaction.
   provision  Create a workspace-scoped operator credential.
   revoke     Revoke an operator's workspace credentials.
   prune      Preview or remove expired, unreferenced workspace records.

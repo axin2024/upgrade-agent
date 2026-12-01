@@ -120,3 +120,8 @@ pre { font: .83rem/1.5 ui-monospace, Consolas, monospace; margin: 8px 0; color: 
   #campaign-matrix .facts { grid-template-columns: minmax(0, 1fr); }
   #campaign-matrix .facts dd + dt { margin-top: 5px; }
 }
+#detail,#plans,#workspace select{max-width:100%}
+#detail .card,#create{overflow-wrap:anywhere}
+#detail form,#create{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:.7rem;align-items:end;margin-block:1rem}
+#detail label,#create label{display:grid;gap:.25rem;min-width:0}
+#detail input,#create input{max-width:100%}
